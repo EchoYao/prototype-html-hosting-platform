@@ -1,4 +1,8 @@
-create extension if not exists pgcrypto;
+do $$ begin
+  create extension if not exists pgcrypto;
+exception when others then
+  raise notice 'pgcrypto 不可用，跳过创建（PostgreSQL 13+ 已内置 gen_random_uuid）';
+end $$;
 create extension if not exists citext;
 
 do $$ begin

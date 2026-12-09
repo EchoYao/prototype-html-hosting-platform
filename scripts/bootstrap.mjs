@@ -1,4 +1,5 @@
 import nextEnv from "@next/env";
+import bcrypt from "bcryptjs";
 import pg from "pg";
 
 const { loadEnvConfig } = nextEnv;
@@ -27,6 +28,7 @@ try {
       throw new Error("首次启动时必须设置超级管理员账号及至少 8 位初始密码");
     }
     const departmentName = process.env.BOOTSTRAP_DEPARTMENT_NAME || "产品中心";
+    const passwordHash = await bcrypt.hash(password, 10);
     const department = await client.query(
       `insert into departments (name, sort_order) values ($1, 1)
        returning id`,
@@ -34,10 +36,10 @@ try {
     );
     await client.query(
       `insert into users (account, password_hash, name, department_id, role)
-       values ($1, crypt($2, gen_salt('bf', 10)), $3, $4, 'super_admin')`,
+       values ($1, $2, $3, $4, 'super_admin')`,
       [
         account,
-        password,
+        passwordHash,
         process.env.BOOTSTRAP_SUPER_ADMIN_NAME || "系统管理员",
         department.rows[0].id,
       ],

@@ -15,22 +15,31 @@ export function LoginForm({ demoMode, returnTo }: { demoMode: boolean; returnTo?
     setLoading(true);
     setError("");
     const form = new FormData(event.currentTarget);
-    const response = await fetch(withBasePath("/api/auth/login"), {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        account: form.get("account"),
-        password: form.get("password"),
-        returnTo,
-      }),
-    });
-    const result = await response.json();
-    setLoading(false);
-    if (!response.ok) {
-      setError(result.message ?? "登录失败");
+    let response: Response;
+    try {
+      response = await fetch(withBasePath("/api/auth/login"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          account: form.get("account"),
+          password: form.get("password"),
+          returnTo,
+        }),
+      });
+    } catch {
+      setLoading(false);
+      setError("网络异常，请检查连接后重试");
       return;
     }
-    window.location.assign(result.next);
+    const result = (await response.json().catch(() => null)) as
+      | { message?: string; next?: string }
+      | null;
+    setLoading(false);
+    if (!response.ok || !result) {
+      setError(result?.message ?? "登录失败，请稍后重试");
+      return;
+    }
+    window.location.assign(result.next ?? withBasePath("/projects"));
   }
 
   return (
