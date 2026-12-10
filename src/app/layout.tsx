@@ -1,8 +1,10 @@
 import type { Metadata } from "next";
 import "@/app/globals.css";
+import "@/app/beui-tokens.css";
+import "@/app/harbor-theme.css";
 
 export const metadata: Metadata = {
-  title: "原型托管平台demo",
+  title: "原型托管平台",
   description: "各行业产品经理高保真 HTML 原型托管平台",
 };
 

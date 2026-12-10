@@ -133,10 +133,19 @@ export async function POST(
     project.shareVersion,
     project.shareExpiresAt,
   );
-  const response = NextResponse.redirect(
-    new URL(urlUnderBase(env.demoUrl, `/share/${encodeURIComponent(code)}/`)),
-    303,
-  );
+  const sharePath = withBasePath(`/share/${encodeURIComponent(code)}/`);
+  const requestHost = request.headers.get("x-forwarded-host") ?? request.headers.get("host");
+  const requestProtocol = request.headers.get("x-forwarded-proto") ?? new URL(request.url).protocol.replace(":", "");
+  const requestOrigin = new URL(request.url).origin;
+  let shareUrl: URL;
+  try {
+    shareUrl = env.demoUrl
+      ? new URL(urlUnderBase(env.demoUrl, sharePath))
+      : new URL(sharePath, requestHost ? `${requestProtocol}://${requestHost}` : requestOrigin);
+  } catch {
+    shareUrl = new URL(sharePath, requestOrigin);
+  }
+  const response = NextResponse.redirect(shareUrl, 303);
   response.cookies.set(shareCookieName(project.id), grant, {
     httpOnly: true,
     secure: process.env.NODE_ENV === "production",

@@ -7,6 +7,7 @@ import { Pagination } from "@/components/pagination";
 import { SuccessMessage } from "@/components/success-message";
 import type { InvitationCode } from "@/lib/types";
 import { withBasePath } from "@/lib/app-path";
+import { copyText } from "@/lib/client-clipboard";
 
 function stateOf(invitation: InvitationCode) {
   if (invitation.usedAt) return { label: "已使用", className: "status-tag-success" };
@@ -49,7 +50,12 @@ export function InvitationManager({ initialItems }: { initialItems: InvitationCo
   }
 
   async function copy(code: string) {
-    await navigator.clipboard.writeText(code);
+    const copiedOk = await copyText(code);
+    if (!copiedOk) {
+      setError("浏览器不允许自动复制，请手动选择邀请码复制");
+      return;
+    }
+    setError("");
     setCopied(code);
     setMessage("邀请码已复制");
     setTimeout(() => setCopied(""), 1500);

@@ -66,6 +66,8 @@ export async function POST(request: Request) {
       name: input.name,
       departmentId: department.id,
       departmentName: department.name,
+      departmentIds: [department.id],
+      departmentNames: [department.name],
       role: "user",
       status: "active",
       mustChangePassword: false,
@@ -109,11 +111,15 @@ export async function POST(request: Request) {
       const department = await client.query("select 1 from departments where id = $1", [input.departmentId]);
       if (!department.rows[0]) throw new Error("DEPARTMENT_INVALID");
       const created = await client.query(
-        `insert into users (account, password_hash, name, department_id)
-         values ($1, $2, $3, $4) returning id`,
-        [input.account, await hash(input.password, 10), input.name, input.departmentId],
+        `insert into users (account, password_hash, name)
+         values ($1, $2, $3) returning id`,
+        [input.account, await hash(input.password, 10), input.name],
       );
       const id = String(created.rows[0].id);
+      await client.query(
+        "insert into user_departments (user_id, department_id, is_primary) values ($1, $2, true)",
+        [id, input.departmentId],
+      );
       await client.query(
         "update invitation_codes set used_at = now(), used_by = $1, used_by_name = $2 where id = $3",
         [id, input.name, invitation.rows[0].id],

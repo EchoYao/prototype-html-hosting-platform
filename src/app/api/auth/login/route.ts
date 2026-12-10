@@ -21,7 +21,16 @@ function safeReturnTo(value?: string) {
   if (value.startsWith("/") && !value.startsWith("//")) return withBasePath(value);
   try {
     const url = new URL(value);
-    const allowedOrigins = [env.demoUrl, env.manageUrl].map((item) => new URL(item).origin);
+    const allowedOrigins = [env.demoUrl, env.manageUrl]
+      .filter(Boolean)
+      .map((item) => {
+        try {
+          return new URL(item).origin;
+        } catch {
+          return null;
+        }
+      })
+      .filter((item): item is string => Boolean(item));
     if (allowedOrigins.includes(url.origin)) return value;
   } catch {
     return withBasePath("/projects");

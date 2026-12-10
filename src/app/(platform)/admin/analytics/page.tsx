@@ -8,7 +8,7 @@ export default async function AnalyticsPage() {
   const actor = await requireAdmin();
   const allowed = await getAllowedDepartmentIds(actor);
   const allUsers = await listUsers();
-  const scopedUsers = allUsers.filter((item) => allowed.has(item.departmentId));
+  const scopedUsers = allUsers.filter((item) => (item.departmentIds?.length ? item.departmentIds : [item.departmentId]).some((id) => allowed.has(id)));
   const loginLogs = actor.role === "super_admin"
     ? listLoginLogs()
     : listScopedLoginLogs(scopedUsers.map((item) => item.id));

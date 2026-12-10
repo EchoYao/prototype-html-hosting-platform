@@ -2,43 +2,14 @@
 
 import { FileArchive, FolderUp, UploadCloud } from "lucide-react";
 import { useRef } from "react";
+import { collectDroppedFiles } from "@/lib/prototype-drop";
 import { createPrototypeUploadSelection, type PrototypeUploadProgress, type PrototypeUploadSelection } from "@/lib/prototype-upload-client";
 
 export type { PrototypeUploadSelection } from "@/lib/prototype-upload-client";
 
-interface BrowserFileEntry {
-  isFile: boolean;
-  isDirectory: boolean;
-  name: string;
-  file: (success: (file: File) => void, failure?: (error: DOMException) => void) => void;
-  createReader?: () => { readEntries: (success: (entries: BrowserFileEntry[]) => void, failure?: (error: DOMException) => void) => void };
-}
-
 function formatBytes(value: number) {
   if (value < 1024 * 1024) return `${Math.ceil(value / 1024)}KB`;
   return `${(value / 1024 / 1024).toFixed(2)}MB`;
-}
-
-async function fileFromEntry(entry: BrowserFileEntry, parent = ""): Promise<Array<{ file: File; path: string }>> {
-  const relativePath = parent ? `${parent}/${entry.name}` : entry.name;
-  if (entry.isFile) {
-    return new Promise((resolve, reject) => entry.file(
-      (file) => resolve([{ file, path: relativePath }]),
-      reject,
-    ));
-  }
-  if (!entry.isDirectory || !entry.createReader) return [];
-  const reader = entry.createReader();
-  const children: BrowserFileEntry[] = [];
-  await new Promise<void>((resolve, reject) => {
-    const readBatch = () => reader.readEntries((entries) => {
-      if (!entries.length) return resolve();
-      children.push(...entries);
-      readBatch();
-    }, reject);
-    readBatch();
-  });
-  return (await Promise.all(children.map((child) => fileFromEntry(child, relativePath)))).flat();
 }
 
 export function PrototypeUploadPicker({
@@ -69,16 +40,8 @@ export function PrototypeUploadPicker({
     event.preventDefault();
     if (disabled) return;
     try {
-      const entries = Array.from(event.dataTransfer.items)
-        .map((item) => (item as unknown as { webkitGetAsEntry?: () => BrowserFileEntry | null }).webkitGetAsEntry?.() ?? null)
-        .filter((entry): entry is BrowserFileEntry => Boolean(entry));
-      if (entries.length) {
-        const collected = (await Promise.all(entries.map((entry) => fileFromEntry(entry)))).flat();
-        accept(collected.map((item) => item.file), collected.map((item) => item.path));
-        return;
-      }
-      const files = Array.from(event.dataTransfer.files);
-      accept(files, files.map((file) => file.name));
+      const { files, paths } = await collectDroppedFiles(event.dataTransfer);
+      accept(files, paths);
     } catch {
       onError("无法读取拖入的文件夹，请改用“选择项目文件夹”");
     }

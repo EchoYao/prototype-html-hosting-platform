@@ -21,7 +21,13 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   const { id } = await context.params;
   const target = (await listUsers()).find((item) => item.id === id);
   const allowed = await getAllowedDepartmentIds(actor);
-  if (!target || (actor.role !== "super_admin" && (!allowed.has(target.departmentId) || target.role !== "user"))) {
+  const targetDepartments = target
+    ? (target.departmentIds?.length ? target.departmentIds : [target.departmentId])
+    : [];
+  if (
+    !target
+    || (actor.role !== "super_admin" && (target.role !== "user" || !targetDepartments.some((id) => allowed.has(id))))
+  ) {
     return NextResponse.json({ message: "人员不存在或超出管理范围" }, { status: 404 });
   }
   const parsed = schema.safeParse(await readRequestJson(request));

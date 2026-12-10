@@ -6,6 +6,7 @@ import { getProjectByCode } from "@/lib/data";
 import { getProjectAsset } from "@/lib/project-content";
 import { shareCookieName, verifyShareGrant } from "@/lib/share-session";
 import { prototypeAssetResponse } from "@/lib/viewer-response";
+import { withBasePath } from "@/lib/app-path";
 import { resolveVisitorId, VISITOR_COOKIE } from "@/lib/visitor-session";
 
 export async function GET(
@@ -28,7 +29,10 @@ export async function GET(
   if (!decision.allowed) return new NextResponse("无权访问", { status: 403 });
   try {
     const assetPath = asset.join("/");
-    return prototypeAssetResponse(await getProjectAsset(project, assetPath), assetPath, visitorId);
+    return prototypeAssetResponse(await getProjectAsset(project, assetPath), assetPath, {
+      visitorId,
+      basePath: withBasePath(`/share/${encodeURIComponent(code)}/`),
+    });
   } catch {
     return new NextResponse("资源不存在", { status: 404 });
   }

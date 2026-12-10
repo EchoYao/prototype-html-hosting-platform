@@ -1,15 +1,14 @@
 import { NextResponse, type NextRequest } from "next/server";
+import { env } from "@/lib/env";
 
 export function proxy(request: NextRequest) {
   if (process.env.NODE_ENV === "production") {
     const host = request.headers.get("host")?.split(":")[0];
-    const manageUrl = process.env.MANAGE_URL ?? process.env.NEXT_PUBLIC_MANAGE_URL;
-    const demoUrl = process.env.DEMO_URL ?? process.env.NEXT_PUBLIC_DEMO_URL;
-    const manageHost = manageUrl
-      ? new URL(manageUrl).hostname
+    const manageHost = env.manageUrl
+      ? new URL(env.manageUrl).hostname
       : "prototype-demo.example.com";
-    const demoHost = demoUrl
-      ? new URL(demoUrl).hostname
+    const demoHost = env.demoUrl
+      ? new URL(env.demoUrl).hostname
       : "prototype-demo.example.com";
     if (manageHost === demoHost) return NextResponse.next({ request });
     const isViewerPath =

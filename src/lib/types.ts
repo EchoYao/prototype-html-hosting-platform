@@ -7,12 +7,21 @@ export interface Department {
   sortOrder: number;
 }
 
+export interface DepartmentRef {
+  id: string;
+  name: string;
+}
+
 export interface UserProfile {
   id: string;
   account: string;
   name: string;
+  /** 主部门，用于展示和默认归属。 */
   departmentId: string;
   departmentName: string;
+  /** 用户所属的全部部门，主部门排在最前。 */
+  departmentIds: string[];
+  departmentNames: string[];
   role: UserRole;
   status: "active" | "disabled";
   mustChangePassword: boolean;
@@ -67,6 +76,8 @@ export interface PrototypeProject {
   visitCount: number;
   createdAt: string;
   updatedAt: string;
+  /** 非空表示已移入回收站。 */
+  deletedAt?: string | null;
 }
 
 export interface InvitationCode {

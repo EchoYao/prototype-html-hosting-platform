@@ -34,15 +34,19 @@ try {
        returning id`,
       [departmentName],
     );
-    await client.query(
-      `insert into users (account, password_hash, name, department_id, role)
-       values ($1, $2, $3, $4, 'super_admin')`,
+    const created = await client.query(
+      `insert into users (account, password_hash, name, role)
+       values ($1, $2, $3, 'super_admin')
+       returning id`,
       [
         account,
         passwordHash,
         process.env.BOOTSTRAP_SUPER_ADMIN_NAME || "系统管理员",
-        department.rows[0].id,
       ],
+    );
+    await client.query(
+      "insert into user_departments (user_id, department_id, is_primary) values ($1, $2, true)",
+      [created.rows[0].id, department.rows[0].id],
     );
     await client.query(
       `insert into business_categories (name, sort_order) values

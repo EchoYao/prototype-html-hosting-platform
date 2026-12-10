@@ -10,7 +10,8 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
   if (!user) return new Response(null, { status: 401 });
   const { id } = await context.params;
   const project = await getProjectById(id);
-  if (!project?.previewPath) return new Response(null, { status: 404 });
+  // 回收站里的原型仍允许有权限的人读取缩略图（详情页本身已不可访问）。
+  if (!project || !project.previewPath) return new Response(null, { status: 404 });
   if (!project.isPublic && !(await canViewProject(user, project))) {
     return new Response(null, { status: 403 });
   }

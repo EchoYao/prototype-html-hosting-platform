@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { normalizeBasePath, prefixWithBasePath, urlUnderBase } from "@/lib/app-path";
+import { normalizeBasePath, prefixWithBasePath, urlUnderBase, withBasePath } from "@/lib/app-path";
 import { env } from "@/lib/env";
 import { VISITOR_COOKIE } from "@/lib/visitor-session";
 
@@ -12,10 +12,22 @@ export function escapeHtml(value: string) {
     .replaceAll("'", "&#039;");
 }
 
-export function redirectToLogin(requestUrl: string) {
-  const login = new URL(urlUnderBase(env.manageUrl, "/login"));
-  const returnTo = viewerReturnTo(requestUrl, env.demoUrl);
-  login.searchParams.set("returnTo", returnTo.toString());
+function absoluteUrl(pathname: string, request: Request) {
+  if (env.demoUrl) return new URL(urlUnderBase(env.demoUrl, pathname));
+  const host = request.headers.get("x-forwarded-host") ?? request.headers.get("host");
+  const protocol = request.headers.get("x-forwarded-proto") ?? new URL(request.url).protocol.replace(":", "");
+  const origin = host ? `${protocol}://${host}` : new URL(request.url).origin;
+  return new URL(withBasePath(pathname), origin);
+}
+
+export function redirectToLogin(request: Request) {
+  const login = absoluteUrl("/login", request);
+  if (env.demoUrl) {
+    login.searchParams.set("returnTo", viewerReturnTo(request.url, env.demoUrl).toString());
+  } else {
+    const requested = new URL(request.url);
+    login.searchParams.set("returnTo", `${requested.pathname}${requested.search}`);
+  }
   return NextResponse.redirect(login);
 }
 
@@ -40,20 +52,72 @@ export function attachVisitorCookie(response: NextResponse, visitorId: string) {
   return response;
 }
 
-function withBasePath(html: string, basePath: string) {
-  if (/<base\s/i.test(html)) return html;
-  const normalized = `/${basePath.replace(/^\/+|\/+$/g, "")}/`;
-  const base = `<base href="${escapeHtml(normalized)}">`;
-  return /<head(?:\s[^>]*)?>/i.test(html)
-    ? html.replace(/<head(?:\s[^>]*)?>/i, (head) => `${head}${base}`)
-    : `${base}${html}`;
+function normalizeViewerBase(basePath: string) {
+  return `/${basePath.replace(/^\/+|\/+$/g, "")}/`;
+}
+
+/**
+ * 原型包（Vite/Webpack/Axure 产物）里常见 `src="/assets/x.js"` 这类根路径引用，
+ * 直接访问会落到应用根而不是 /project/{code}/ 下，导致 404、页面空白。
+ * 这里把根绝对路径改写到原型自己的 basePath 下；CSS 文件里的 url(/...) 同样处理。
+ */
+export function rewriteRootRelativeUrls(text: string, basePath: string) {
+  const base = normalizeViewerBase(basePath);
+  const mapUrl = (url: string) => {
+    if (!url.startsWith("/") || url.startsWith("//")) return url;
+    return url.startsWith(base) ? url : `${base}${url.slice(1)}`;
+  };
+  return text
+    .replace(
+      /(\s(?:src|href|poster|action)\s*=\s*)(["'])(\/(?!\/)[^"']*)\2/gi,
+      (_match, prefix: string, quote: string, url: string) => `${prefix}${quote}${mapUrl(url)}${quote}`,
+    )
+    .replace(
+      /(\ssrcset\s*=\s*)(["'])([^"']*)\2/gi,
+      (_match, prefix: string, quote: string, value: string) => {
+        const rewritten = value
+          .split(",")
+          .map((part) => {
+            const [url, ...descriptor] = part.trim().split(/\s+/);
+            return [mapUrl(url), ...descriptor].filter(Boolean).join(" ");
+          })
+          .join(", ");
+        return `${prefix}${quote}${rewritten}${quote}`;
+      },
+    )
+    .replace(
+      /url\(\s*(["']?)(\/(?!\/)[^)"']*)\1\s*\)/gi,
+      (_match, quote: string, url: string) => `url(${quote}${mapUrl(url)}${quote})`,
+    );
+}
+
+/**
+ * 部分打包产物（尤其是 Vite 生成的 JS）把资源路径硬编码成 `"/assets/x.png"` 或
+ * `"/src/assets/x.png"` 字符串，浏览器会请求应用根路径。这里把这类字符串改写到
+ * 原型自己的 basePath 下，避免图片、字体 404。
+ */
+export function rewriteRootAssetStrings(text: string, basePath: string) {
+  const base = normalizeViewerBase(basePath);
+  return text.replace(
+    /(["'`(])\/(?:src\/)?assets\//g,
+    (_match, prefix: string) => `${prefix}${base}assets/`,
+  );
+}
+
+function injectBaseTag(html: string, basePath: string) {
+  const rewritten = rewriteRootRelativeUrls(html, basePath);
+  if (/<base\s/i.test(rewritten)) return rewritten;
+  const base = `<base href="${escapeHtml(normalizeViewerBase(basePath))}">`;
+  return /<head(?:\s[^>]*)?>/i.test(rewritten)
+    ? rewritten.replace(/<head(?:\s[^>]*)?>/i, (head) => `${head}${base}`)
+    : `${base}${rewritten}`;
 }
 
 export function prototypeHtmlResponse(
   html: string,
   options: { basePath: string; visitorId?: string },
 ) {
-  const response = new NextResponse(withBasePath(html, options.basePath), {
+  const response = new NextResponse(injectBaseTag(html, options.basePath), {
     headers: {
       "content-type": "text/html; charset=utf-8",
       "cache-control": "private, no-store, max-age=0",
@@ -93,8 +157,20 @@ export function assetContentType(assetPath: string) {
   return types[extension] ?? "application/octet-stream";
 }
 
-export function prototypeAssetResponse(content: Uint8Array, assetPath: string, visitorId?: string) {
-  const response = new NextResponse(Buffer.from(content), {
+export function prototypeAssetResponse(
+  content: Uint8Array,
+  assetPath: string,
+  options: { visitorId?: string; basePath?: string } = {},
+) {
+  const extension = assetPath.toLowerCase().split(".").pop();
+  const isTextAsset = extension === "css" || extension === "js" || extension === "mjs";
+  const body = isTextAsset && options.basePath
+    ? Buffer.from(rewriteRootAssetStrings(
+        rewriteRootRelativeUrls(Buffer.from(content).toString("utf8"), options.basePath),
+        options.basePath,
+      ))
+    : Buffer.from(content);
+  const response = new NextResponse(body, {
     headers: {
       "content-type": assetContentType(assetPath),
       "cache-control": "private, no-store, max-age=0",
@@ -102,7 +178,7 @@ export function prototypeAssetResponse(content: Uint8Array, assetPath: string, v
       "referrer-policy": "same-origin",
     },
   });
-  return visitorId ? attachVisitorCookie(response, visitorId) : response;
+  return options.visitorId ? attachVisitorCookie(response, options.visitorId) : response;
 }
 
 export function viewerMessagePage(input: {
@@ -116,7 +192,8 @@ export function viewerMessagePage(input: {
   const form = input.passwordForm
     ? `<form method="post"><label for="share-password">访问密码</label><div class="row"><input id="share-password" name="password" type="password" autofocus required maxlength="64" placeholder="请输入分享密码"><button type="submit">访问原型</button></div></form>`
     : `<a href="${escapeHtml(urlUnderBase(env.manageUrl, "/projects"))}">返回原型中心</a>`;
-  const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(input.title)}</title><style>*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;padding:24px;color:#223355;background:#f5f7fa;font:14px "Microsoft YaHei",sans-serif}.box{width:min(460px,100%);padding:32px;border:1px solid #dde1eb;border-radius:8px;background:#fff}.mark{width:44px;height:44px;display:grid;place-items:center;margin-bottom:24px;color:#fff;border-radius:8px;background:#3388ff;font-weight:700}h1{margin:0 0 10px;color:#081126;font-size:22px}p{margin:0 0 24px;color:#6b7a99;line-height:1.7}label{display:block;margin-bottom:8px}.row{display:grid;grid-template-columns:1fr auto;gap:8px}input{height:40px;padding:0 10px;border:1px solid #dde1eb;border-radius:4px;outline:none}input:focus{border-color:#3388ff;box-shadow:0 0 0 2px #d6edff}button,a{height:40px;display:inline-flex;align-items:center;justify-content:center;padding:0 18px;color:#fff;border:0;border-radius:4px;background:#3388ff;text-decoration:none;cursor:pointer}.error{margin-bottom:12px;color:#ff4433}</style></head><body><main class="box"><div class="mark">E</div><h1>${escapeHtml(input.title)}</h1><p>${escapeHtml(input.message)}</p>${error}${form}</main></body></html>`;
+  const mark = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/></svg>';
+  const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(input.title)}</title><style>*{box-sizing:border-box}body{margin:0;min-height:100dvh;display:grid;place-items:center;padding:24px;color:#333;background:#f4f4f3;font:14px/22px Inter,"PingFang SC","Microsoft YaHei",system-ui,-apple-system,sans-serif;-webkit-font-smoothing:antialiased}.box{width:min(420px,100%);padding:28px;border:1px solid #e8e8e6;border-radius:14px;background:#fff;box-shadow:0 18px 40px rgba(15,23,42,.06)}.mark{width:36px;height:36px;display:grid;place-items:center;margin-bottom:20px;color:#fff;border-radius:9px;background:#0077e6}h1{margin:0 0 6px;color:#1a1a1a;font-size:20px;line-height:28px;font-weight:600;letter-spacing:-.01em}p{margin:0 0 20px;color:#777;font-size:13.5px;line-height:22px}label{display:block;margin-bottom:6px;color:#333;font-size:13px;font-weight:500}.row{display:grid;grid-template-columns:1fr auto;gap:8px}input{height:36px;padding:0 10px;color:#333;border:1px solid #e8e8e6;border-radius:8px;outline:none;background:#fff;font-size:13px}input::placeholder{color:#8a8a86}input:focus{border-color:#0077e6;box-shadow:0 0 0 3px rgba(0,119,230,.12)}button,a{height:36px;display:inline-flex;align-items:center;justify-content:center;padding:0 14px;color:#fff;border:0;border-radius:8px;background:#0077e6;font-size:13px;font-weight:500;text-decoration:none;cursor:pointer}button:hover,a:hover{background:#0066c7}.error{margin-bottom:12px;padding:8px 10px;color:#e5484d;background:#fdecec;border-radius:8px;font-size:13px}</style></head><body><main class="box"><div class="mark">${mark}</div><h1>${escapeHtml(input.title)}</h1><p>${escapeHtml(input.message)}</p>${error}${form}</main></body></html>`;
   return new NextResponse(html, {
     status: input.code ?? 200,
     headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" },

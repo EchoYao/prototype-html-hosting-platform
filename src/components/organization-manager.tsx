@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   Check,
   ChevronRight,
@@ -23,6 +23,7 @@ import { Pagination } from "@/components/pagination";
 import { SuccessMessage } from "@/components/success-message";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { withBasePath } from "@/lib/app-path";
+import { copyText } from "@/lib/client-clipboard";
 import { DEFAULT_USER_STORAGE_QUOTA_MB } from "@/lib/storage-quota";
 import type { Department, UserProfile } from "@/lib/types";
 
@@ -76,7 +77,7 @@ export function OrganizationManager({
   const [parentId, setParentId] = useState<string>("");
   const [role, setRole] = useState<UserProfile["role"]>("user");
   const [status, setStatus] = useState<UserProfile["status"]>("active");
-  const [userDepartmentId, setUserDepartmentId] = useState("");
+  const [userDepartmentIds, setUserDepartmentIds] = useState<string[]>([]);
   const [userAccount, setUserAccount] = useState("");
   const [userName, setUserName] = useState("");
   const [storageQuotaMb, setStorageQuotaMb] = useState(DEFAULT_USER_STORAGE_QUOTA_MB);
@@ -95,7 +96,7 @@ export function OrganizationManager({
     const keyword = search.trim().toLocaleLowerCase("zh-CN");
     const ids = selectedDepartment ? descendants(departments, selectedDepartment) : null;
     return users.filter((user) =>
-      (!ids || ids.has(user.departmentId))
+      (!ids || (user.departmentIds?.length ? user.departmentIds : [user.departmentId]).some((id) => ids.has(id)))
       && (!keyword
         || user.name.toLocaleLowerCase("zh-CN").includes(keyword)
         || user.account.toLocaleLowerCase("zh-CN").includes(keyword)),
@@ -110,12 +111,38 @@ export function OrganizationManager({
         const departmentIds = descendants(departments, department.id);
         return [
           department.id,
-          users.filter((user) => departmentIds.has(user.departmentId)).length,
+          users.filter((user) =>
+            (user.departmentIds?.length ? user.departmentIds : [user.departmentId]).some((id) => departmentIds.has(id)),
+          ).length,
         ];
       }),
     ),
     [departments, users],
   );
+
+  const departmentOptions = useMemo(() => {
+    const byParent = new Map<string | null, Department[]>();
+    departments.forEach((department) => {
+      const siblings = byParent.get(department.parentId) ?? [];
+      siblings.push(department);
+      byParent.set(department.parentId, siblings);
+    });
+    const result: Array<Department & { depth: number }> = [];
+    const walk = (parentId: string | null, depth: number) => {
+      for (const department of byParent.get(parentId) ?? []) {
+        result.push({ ...department, depth });
+        walk(department.id, depth + 1);
+      }
+    };
+    walk(null, 0);
+    return result;
+  }, [departments]);
+
+  function toggleUserDepartment(id: string) {
+    setUserDepartmentIds((current) =>
+      current.includes(id) ? current.filter((item) => item !== id) : [...current, id],
+    );
+  }
 
   function openDepartment(item?: Department, parent?: string) {
     setActiveDepartment(item ?? null);
@@ -130,7 +157,11 @@ export function OrganizationManager({
     setUserAccount(user?.account ?? "");
     setRole(user?.role ?? "user");
     setStatus(user?.status ?? "active");
-    setUserDepartmentId(user?.departmentId ?? selectedDepartment ?? actor.departmentId);
+    setUserDepartmentIds(
+      user
+        ? (user.departmentIds?.length ? user.departmentIds : [user.departmentId])
+        : [selectedDepartment ?? actor.departmentId].filter(Boolean),
+    );
     setUserName(user?.name ?? "");
     setStorageQuotaMb(user ? Math.round(user.storageQuotaBytes / 1024 / 1024) : DEFAULT_USER_STORAGE_QUOTA_MB);
     setError("");
@@ -187,6 +218,10 @@ export function OrganizationManager({
   }
 
   async function saveUser() {
+    if (userDepartmentIds.length === 0) {
+      setError("请至少选择一个部门");
+      return;
+    }
     const editingUser = activeUser;
     const creating = !editingUser;
     const response = await fetch(withBasePath(creating ? "/api/admin/users" : `/api/admin/users/${editingUser.id}`), {
@@ -197,13 +232,15 @@ export function OrganizationManager({
         name: userName,
         ...(creating || isSuper ? { role } : {}),
         status,
-        departmentId: userDepartmentId,
+        departmentIds: userDepartmentIds,
         storageQuotaBytes: Math.round(storageQuotaMb * 1024 * 1024),
       }),
     });
     const result = await response.json();
     if (!response.ok) return setError(result.message ?? (creating ? "创建失败" : "保存失败"));
-    const department = departments.find((item) => item.id === userDepartmentId);
+    const chosenDepartments = userDepartmentIds
+      .map((id) => departments.find((item) => item.id === id))
+      .filter((item): item is Department => Boolean(item));
     if (!editingUser) {
       const created = result.user as UserProfile;
       setUsers((items) => [created, ...items]);
@@ -218,8 +255,10 @@ export function OrganizationManager({
       name: userName,
       role,
       status,
-      departmentId: userDepartmentId,
-      departmentName: department?.name ?? item.departmentName,
+      departmentId: userDepartmentIds[0] ?? item.departmentId,
+      departmentName: chosenDepartments[0]?.name ?? item.departmentName,
+      departmentIds: userDepartmentIds,
+      departmentNames: chosenDepartments.map((department) => department.name),
       storageQuotaBytes: Math.round(storageQuotaMb * 1024 * 1024),
     } : item));
     setDialog(null);
@@ -234,7 +273,7 @@ export function OrganizationManager({
     return [
       `人员姓名：${user.name}`,
       `登录账号：${user.account}`,
-      `所属部门：${user.departmentName}`,
+      `所属部门：${user.departmentNames?.length ? user.departmentNames.join("、") : user.departmentName}`,
       `角色：${roleLabel(user.role)}`,
       `临时密码：${password}`,
       "有效期：24 小时",
@@ -357,6 +396,15 @@ export function OrganizationManager({
     });
   }
 
+  useEffect(() => {
+    if (!dialog) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setDialog(null);
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [dialog]);
+
   return (
     <section className="organization-layout">
       <SuccessMessage message={message} onClose={() => setMessage("")} />
@@ -434,7 +482,7 @@ export function OrganizationManager({
                     <b>{user.name}</b>
                     <small>{user.account}</small>
                   </td>
-                  <td>{user.departmentName}</td>
+                  <td>{user.departmentNames?.length ? user.departmentNames.join("、") : user.departmentName}</td>
                   <td>
                     <span
                       className={`status-tag${user.role !== "user" ? " status-tag-primary" : ""}`}
@@ -511,7 +559,7 @@ export function OrganizationManager({
       <ConfirmDialog open={Boolean(deleteTarget)} title={deleteTarget ? `删除“${deleteTarget.item.name}”？` : "确认删除？"} description={deleteTarget?.type === "user" ? "该人员的原型和账号数据将一并删除，此操作无法恢复。" : "部门删除后无法恢复，请先确认部门内没有人员或下级部门。"} onCancel={() => setDeleteTarget(null)} onConfirm={() => { if (deleteTarget?.type === "department") void removeDepartment(deleteTarget.item); if (deleteTarget?.type === "user") void removeUser(deleteTarget.item); }} />
 
       {dialog === "department" ? (
-        <div className="modal-backdrop">
+        <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && setDialog(null)}>
           <section className="modal" role="dialog" aria-modal="true">
             <header className="modal-header">
               <h2 className="modal-title">
@@ -561,7 +609,7 @@ export function OrganizationManager({
       ) : null}
 
       {dialog === "user" ? (
-        <div className="modal-backdrop">
+        <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && setDialog(null)}>
           <section className="modal" role="dialog" aria-modal="true">
             <header className="modal-header">
               <h2 className="modal-title">{activeUser ? `编辑人员 - ${activeUser.name}` : "新增人员"}</h2>
@@ -587,14 +635,26 @@ export function OrganizationManager({
                   />
                   {activeUser ? <span className="field-help">登录账号创建后不可修改</span> : null}
                 </label>
-                <label className="form-field">
-                  <span className="form-label form-label-required">所属部门</span>
-                  <PlatformTreeSelect
-                    value={userDepartmentId}
-                    onChange={setUserDepartmentId}
-                    nodes={departments.map((item) => ({ id: item.id, label: item.name, parentId: item.parentId }))}
-                  />
-                </label>
+                <div className="form-field">
+                  <span className="form-label form-label-required" id="user-department-label">所属部门</span>
+                  <div className="department-checkbox-list" role="group" aria-labelledby="user-department-label">
+                    {departmentOptions.map((option) => (
+                      <label
+                        key={option.id}
+                        className="department-checkbox"
+                        style={{ paddingLeft: 10 + option.depth * 16 }}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={userDepartmentIds.includes(option.id)}
+                          onChange={() => toggleUserDepartment(option.id)}
+                        />
+                        <span>{option.name}</span>
+                      </label>
+                    ))}
+                  </div>
+                  <span className="field-help">可多选，第一个勾选的部门为主部门，用于展示和默认归属</span>
+                </div>
                 <label className="form-field">
                   <span className="form-label form-label-required">角色</span>
                   <PlatformSelect
@@ -656,7 +716,7 @@ export function OrganizationManager({
       ) : null}
 
       {dialog === "user-result" && activeUser ? (
-        <div className="modal-backdrop">
+        <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && setDialog(null)}>
           <section className="modal" role="dialog" aria-modal="true">
             <header className="modal-header">
               <h2 className="modal-title">人员创建成功</h2>
@@ -672,7 +732,7 @@ export function OrganizationManager({
                 <dl>
                   <div><dt>人员姓名</dt><dd>{activeUser.name}</dd></div>
                   <div><dt>登录账号</dt><dd>{activeUser.account}</dd></div>
-                  <div><dt>所属部门</dt><dd>{activeUser.departmentName}</dd></div>
+                  <div><dt>所属部门</dt><dd>{activeUser.departmentNames?.length ? activeUser.departmentNames.join("、") : activeUser.departmentName}</dd></div>
                   <div><dt>角色</dt><dd>{roleLabel(activeUser.role)}</dd></div>
                   <div><dt>临时密码</dt><dd><code>{tempPassword}</code></dd></div>
                 </dl>
@@ -680,7 +740,11 @@ export function OrganizationManager({
                   className="ui-button copy-delivery-button"
                   type="button"
                   onClick={async () => {
-                    await navigator.clipboard.writeText(userDeliveryText(activeUser, tempPassword));
+                    if (!(await copyText(userDeliveryText(activeUser, tempPassword)))) {
+                      setError("浏览器不允许自动复制，请手动选择后复制");
+                      return;
+                    }
+                    setError("");
                     setCopied(true);
                   }}
                 >
@@ -699,7 +763,7 @@ export function OrganizationManager({
       ) : null}
 
       {dialog === "password" && activeUser ? (
-        <div className="modal-backdrop">
+        <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && setDialog(null)}>
           <section className="modal" role="dialog" aria-modal="true">
             <header className="modal-header">
               <h2 className="modal-title">重置密码 - {activeUser.name}</h2>
@@ -756,7 +820,7 @@ export function OrganizationManager({
       ) : null}
 
       {dialog === "password-result" && activeUser ? (
-        <div className="modal-backdrop">
+        <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && setDialog(null)}>
           <section className="modal" role="dialog" aria-modal="true">
             <header className="modal-header">
               <h2 className="modal-title">密码已重置</h2>
@@ -774,7 +838,11 @@ export function OrganizationManager({
                   <button
                     title="复制临时密码"
                     onClick={async () => {
-                      await navigator.clipboard.writeText(tempPassword);
+                      if (!(await copyText(tempPassword))) {
+                        setError("浏览器不允许自动复制，请手动选择后复制");
+                        return;
+                      }
+                      setError("");
                       setCopied(true);
                     }}
                   >

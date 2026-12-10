@@ -6,10 +6,9 @@ import { getProjectById } from "@/lib/data";
 import { query } from "@/lib/db";
 import { demoStore } from "@/lib/demo-store";
 import { isDemoMode } from "@/lib/env";
-import { removeStoredFile, removeStoredPrototype } from "@/lib/file-storage";
+
 import { canManageProject } from "@/lib/project-permission";
 import { rejectInvalidOrigin } from "@/lib/security";
-import { isPrototypeEntryName } from "@/lib/prototype-entry";
 import { readRequestJson } from "@/lib/request-json";
 import { encryptSharePassword } from "@/lib/share-password-crypto";
 
@@ -30,7 +29,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
   if (!user) return NextResponse.json({ message: "请先登录" }, { status: 401 });
   const { id } = await context.params;
   const project = await getProjectById(id);
-  if (!project || !(await canManageProject(user, project))) {
+  if (!project || project.deletedAt || !(await canManageProject(user, project))) {
     return NextResponse.json({ message: "原型不存在或无权操作" }, { status: 404 });
   }
   const parsed = schema.safeParse(await readRequestJson(request));
@@ -143,28 +142,22 @@ export async function DELETE(request: Request, context: { params: Promise<{ id: 
   if (!project || !(await canManageProject(user, project))) {
     return NextResponse.json({ message: "原型不存在或无权操作" }, { status: 404 });
   }
+  if (project.deletedAt) return NextResponse.json({ ok: true });
 
+  const deletedAt = new Date().toISOString();
   if (isDemoMode) {
-    const index = demoStore.projects.findIndex((item) => item.id === project.id);
-    if (index >= 0) demoStore.projects.splice(index, 1);
-    const bundled = isPrototypeEntryName(project.htmlPath);
-    const root = bundled ? project.htmlPath.replace(/\/[^/]+$/, "") : project.htmlPath;
-    [...demoStore.htmlFiles.keys()].forEach((key) => {
-      if (key === project.htmlPath || (bundled && key.startsWith(`${root}/`))) demoStore.htmlFiles.delete(key);
-    });
-    demoStore.sharePasswords.delete(project.id);
-    demoStore.previewFiles.delete(project.id);
-    return NextResponse.json({ ok: true });
+    const stored = demoStore.projects.find((item) => item.id === project.id);
+    if (stored) {
+      stored.deletedAt = deletedAt;
+      stored.shareEnabled = false;
+      stored.isPublic = false;
+    }
+    return NextResponse.json({ ok: true, deletedAt });
   }
 
-  const deleted = await query<{ html_path: string; preview_path: string | null }>(
-    "delete from projects where id = $1 returning html_path, preview_path",
-    [project.id],
+  await query(
+    "update projects set deleted_at = $1, share_enabled = false, is_public = false where id = $2",
+    [deletedAt, project.id],
   );
-  const stored = deleted.rows[0];
-  await Promise.all([
-    removeStoredPrototype(stored?.html_path ?? project.htmlPath),
-    removeStoredFile(stored?.preview_path ?? project.previewPath),
-  ]).catch((error) => console.error("原型文件清理失败", error));
-  return NextResponse.json({ ok: true });
+  return NextResponse.json({ ok: true, deletedAt });
 }

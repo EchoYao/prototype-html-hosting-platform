@@ -384,6 +384,15 @@ export function AdminProjectsWorkspace({
       ));
   }
 
+  useEffect(() => {
+    if (!dialog) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setDialog(null);
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [dialog]);
+
   return (
     <section className="admin-projects-layout">
       <SuccessMessage message={message} onClose={() => setMessage("")} />
@@ -611,7 +620,7 @@ export function AdminProjectsWorkspace({
       <ConfirmDialog open={Boolean(deleteTarget)} title={deleteTarget ? `删除“${deleteTarget.name}”？` : "删除原型？"} description="原型文件、预览和分享入口将一并删除，此操作无法恢复。" onCancel={() => setDeleteTarget(null)} onConfirm={() => { if (deleteTarget) void remove(deleteTarget); }} />
 
       {dialog && active ? (
-        <div className="modal-backdrop">
+        <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && setDialog(null)}>
           <section
             className="modal"
             role="dialog"

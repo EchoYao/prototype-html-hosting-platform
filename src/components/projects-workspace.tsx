@@ -1,23 +1,27 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import Image from "next/image";
 import { useRouter } from "next/navigation";
 import {
+  ChevronDown,
+  ChevronLeft,
   ChevronRight,
+  ChevronUp,
   Copy,
   Download,
   Edit3,
+  ExternalLink,
   Eye,
   FileCode2,
   Folder,
   FolderPlus,
-  Grid2X2,
-  List,
+  Globe2,
+  Link2,
   LoaderCircle,
-  PanelLeft,
   Plus,
   RefreshCw,
+  RotateCcw,
   Search,
   Share2,
   Trash2,
@@ -25,7 +29,6 @@ import {
   X,
 } from "lucide-react";
 import { PlatformSelect, PlatformTreeSelect } from "@/components/platform-select";
-import { Pagination } from "@/components/pagination";
 import { SuccessMessage } from "@/components/success-message";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import {
@@ -36,9 +39,12 @@ import {
 import { copyText } from "@/lib/client-clipboard";
 import { withBasePath } from "@/lib/app-path";
 import { toDatetimeLocalValue } from "@/lib/datetime-local";
+import { createTemporaryPassword } from "@/lib/temp-password";
 import { formatShareDetails } from "@/lib/share-details";
+import { collectDroppedFiles } from "@/lib/prototype-drop";
 import {
   appendPrototypeUpload,
+  createPrototypeUploadSelection,
   FOLDER_PACKING_COMPLETE_PERCENT,
   uploadPrototypeForm,
   type PrototypeUploadProgress,
@@ -46,6 +52,7 @@ import {
 import type { BusinessCategory, PrototypeGroup, PrototypeProject } from "@/lib/types";
 
 type Dialog = "upload" | "edit" | "share" | "public" | "group" | null;
+type SharePreset = "1d" | "7d" | "30d" | "forever" | "custom";
 type DeleteTarget = { type: "group"; item: PrototypeGroup } | { type: "project"; item: PrototypeProject };
 
 function formatDate(value: string) {
@@ -55,6 +62,34 @@ function formatDate(value: string) {
     hour: "2-digit",
     minute: "2-digit",
   }).format(new Date(value));
+}
+
+function dayBucket(value: string) {
+  const date = new Date(value);
+  const now = new Date();
+  const dayStart = (input: Date) => new Date(input.getFullYear(), input.getMonth(), input.getDate()).getTime();
+  const days = Math.round((dayStart(now) - dayStart(date)) / 86_400_000);
+  if (days <= 0) return "今天";
+  if (days === 1) return "昨天";
+  if (days <= 7) return "本周";
+  return "更早";
+}
+
+function categoryLabel(project: PrototypeProject) {
+  const value = project.categoryName?.trim();
+  return !value || value === "null" ? "未分类" : value;
+}
+
+function relativeLabel(value: string) {
+  const date = new Date(value);
+  const minutes = Math.max(0, Math.floor((Date.now() - date.getTime()) / 60_000));
+  if (minutes < 1) return "刚刚";
+  if (minutes < 60) return `${minutes} 分钟前`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours} 小时前`;
+  const days = Math.floor(hours / 24);
+  if (days < 7) return `${days} 天前`;
+  return new Intl.DateTimeFormat("zh-CN", { month: "2-digit", day: "2-digit" }).format(date);
 }
 
 function formatBytes(value: number) {
@@ -69,11 +104,21 @@ function Modal({ title, children, onClose, footer, wide = false }: {
   footer: React.ReactNode;
   wide?: boolean;
 }) {
+  const titleId = useId();
+  const dialogRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+    };
+    document.addEventListener("keydown", onKey);
+    dialogRef.current?.focus();
+    return () => document.removeEventListener("keydown", onKey);
+  }, [onClose]);
   return (
     <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
-      <section className={`modal${wide ? " modal-wide" : ""}`} role="dialog" aria-modal="true">
+      <section className={`modal${wide ? " modal-wide" : ""}`} role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1} ref={dialogRef}>
         <header className="modal-header">
-          <h2 className="modal-title">{title}</h2>
+          <h2 className="modal-title" id={titleId}>{title}</h2>
           <button className="icon-button" type="button" title="关闭" onClick={onClose}><X size={18} /></button>
         </header>
         <div className="modal-body">{children}</div>
@@ -85,6 +130,7 @@ function Modal({ title, children, onClose, footer, wide = false }: {
 
 export function ProjectsWorkspace({
   initialProjects,
+  initialTrash,
   initialGroups,
   categories,
   demoUrl,
@@ -92,6 +138,7 @@ export function ProjectsWorkspace({
   storageLimitBytes,
 }: {
   initialProjects: PrototypeProject[];
+  initialTrash: PrototypeProject[];
   initialGroups: PrototypeGroup[];
   categories: BusinessCategory[];
   demoUrl: string;
@@ -100,13 +147,17 @@ export function ProjectsWorkspace({
 }) {
   const router = useRouter();
   const [projects, setProjects] = useState(initialProjects);
+  const [trash, setTrash] = useState(initialTrash);
+  const [trashMode, setTrashMode] = useState(false);
+  const [confirmEmptyTrash, setConfirmEmptyTrash] = useState(false);
   const [projectsSource, setProjectsSource] = useState(initialProjects);
   const [groups, setGroups] = useState(initialGroups);
   const [selectedGroup, setSelectedGroup] = useState<string | null>(null);
-  const [view, setView] = useState<"card" | "list">("card");
-  const [page, setPage] = useState(1);
-  const [cardPageSize, setCardPageSize] = useState(12);
-  const [listPageSize, setListPageSize] = useState(20);
+  const [statusFilter, setStatusFilter] = useState<"all" | "public" | "shared">("all");
+  const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
+  const [selectedTrashId, setSelectedTrashId] = useState<string | null>(null);
+  const [groupPanelOpen, setGroupPanelOpen] = useState(false);
+  const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
   const [search, setSearch] = useState("");
   const [dialog, setDialog] = useState<Dialog>(null);
   const [activeProject, setActiveProject] = useState<PrototypeProject | null>(null);
@@ -118,6 +169,7 @@ export function ProjectsWorkspace({
   const [publicEnabled, setPublicEnabled] = useState(false);
   const [shareEnabled, setShareEnabled] = useState(false);
   const [shareExpiresAt, setShareExpiresAt] = useState("");
+  const [sharePreset, setSharePreset] = useState<SharePreset>("forever");
   const [sharePassword, setSharePassword] = useState("");
   const [groupName, setGroupName] = useState("");
   const [groupParentId, setGroupParentId] = useState("");
@@ -128,8 +180,11 @@ export function ProjectsWorkspace({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
-  const [mobileGroupsOpen, setMobileGroupsOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null);
+  const [dropActive, setDropActive] = useState(false);
+  const dragDepth = useRef(0);
+  const groupTriggerRef = useRef<HTMLButtonElement>(null);
+  const listScrollRef = useRef<HTMLDivElement>(null);
 
   const pendingPreviewIds = projects
     .filter((project) => project.previewStatus === "pending")
@@ -210,17 +265,72 @@ export function ProjectsWorkspace({
         }
       }
       return projects.filter((project) => {
-      const matchesGroup = !selectedIds || Boolean(project.groupId && selectedIds.has(project.groupId));
-      const keyword = search.trim().toLowerCase();
-      return matchesGroup && (!keyword || project.name.toLowerCase().includes(keyword));
+        const matchesGroup = !selectedIds || Boolean(project.groupId && selectedIds.has(project.groupId));
+        const matchesStatus =
+          statusFilter === "all"
+          || (statusFilter === "public" && project.isPublic)
+          || (statusFilter === "shared" && project.shareEnabled);
+        const keyword = search.trim().toLowerCase();
+        return matchesGroup && matchesStatus && (!keyword || project.name.toLowerCase().includes(keyword));
       });
     },
-    [groups, projects, search, selectedGroup],
+    [groups, projects, search, selectedGroup, statusFilter],
   );
-  const pageSize = view === "card" ? cardPageSize : listPageSize;
-  const pageCount = Math.max(1, Math.ceil(filteredProjects.length / pageSize));
-  const safePage = Math.min(page, pageCount);
-  const pagedProjects = filteredProjects.slice((safePage - 1) * pageSize, safePage * pageSize);
+
+  const trashFiltered = useMemo(() => {
+    const keyword = search.trim().toLowerCase();
+    return trash.filter((project) => !keyword || project.name.toLowerCase().includes(keyword));
+  }, [search, trash]);
+
+  const sortedProjects = useMemo(
+    () => [...filteredProjects].sort((left, right) => new Date(right.updatedAt).getTime() - new Date(left.updatedAt).getTime()),
+    [filteredProjects],
+  );
+  const sortedTrash = useMemo(
+    () => [...trashFiltered].sort((left, right) => new Date(right.deletedAt ?? right.updatedAt).getTime() - new Date(left.deletedAt ?? left.updatedAt).getTime()),
+    [trashFiltered],
+  );
+  const listItems = trashMode ? sortedTrash : sortedProjects;
+  const selectedId = trashMode ? selectedTrashId : selectedProjectId;
+  const currentProject = listItems.find((project) => project.id === selectedId) ?? listItems[0] ?? null;
+  const currentIndex = currentProject ? listItems.findIndex((project) => project.id === currentProject.id) : -1;
+  const previousProject = currentIndex > 0 ? listItems[currentIndex - 1] : null;
+  const nextProject = currentIndex >= 0 && currentIndex < listItems.length - 1 ? listItems[currentIndex + 1] : null;
+  const listBuckets = useMemo(() => {
+    const items = trashMode ? sortedTrash : sortedProjects;
+    return items.reduce<{ label: string; items: PrototypeProject[] }[]>((buckets, project) => {
+      const label = dayBucket(trashMode ? project.deletedAt ?? project.updatedAt : project.updatedAt);
+      const bucket = buckets[buckets.length - 1];
+      if (bucket?.label === label) bucket.items.push(project);
+      else buckets.push({ label, items: [project] });
+      return buckets;
+    }, []);
+  }, [sortedProjects, sortedTrash, trashMode]);
+  const selectedGroupName = groups.find((group) => group.id === selectedGroup)?.name ?? "全部分组";
+  useEffect(() => {
+    listScrollRef.current?.scrollTo({ top: 0 });
+  }, [selectedGroup, statusFilter, search, trashMode]);
+
+  useEffect(() => {
+    if (!groupPanelOpen) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      setGroupPanelOpen(false);
+      groupTriggerRef.current?.focus();
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [groupPanelOpen]);
+  const selectProject = (id: string) => {
+    if (trashMode) setSelectedTrashId(id);
+    else setSelectedProjectId(id);
+    setMobileDetailOpen(true);
+  };
+  const switchTrashMode = (next: boolean) => {
+    setTrashMode(next);
+    setSelectedGroup(null);
+    setMobileDetailOpen(false);
+  };
 
   const resetDialog = () => {
     setDialog(null);
@@ -235,6 +345,49 @@ export function ProjectsWorkspace({
     if (loading) return;
     resetDialog();
   };
+
+  function isFileDrag(event: React.DragEvent) {
+    return Array.from(event.dataTransfer.types).includes("Files");
+  }
+
+  function handleDragEnter(event: React.DragEvent<HTMLElement>) {
+    if (trashMode || dialog || loading || !isFileDrag(event)) return;
+    event.preventDefault();
+    dragDepth.current += 1;
+    setDropActive(true);
+  }
+
+  function handleDragOver(event: React.DragEvent<HTMLElement>) {
+    if (dialog || loading || !isFileDrag(event)) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "copy";
+  }
+
+  function handleDragLeave() {
+    if (!dropActive) return;
+    dragDepth.current = Math.max(0, dragDepth.current - 1);
+    if (dragDepth.current === 0) setDropActive(false);
+  }
+
+  async function handleDrop(event: React.DragEvent<HTMLElement>) {
+    if (trashMode || dialog || loading || !isFileDrag(event)) return;
+    event.preventDefault();
+    dragDepth.current = 0;
+    setDropActive(false);
+    try {
+      const { files, paths } = await collectDroppedFiles(event.dataTransfer);
+      const selection = createPrototypeUploadSelection(files, paths);
+      setActiveProject(null);
+      setName(selection.suggestedName);
+      setGroupId(selectedGroup ?? "");
+      setUploadSelection(selection);
+      setUploadProgress(null);
+      setError("");
+      setDialog("upload");
+    } catch (dropError) {
+      setError(dropError instanceof Error ? dropError.message : "无法读取拖入的内容");
+    }
+  }
 
   function openUpload(project?: PrototypeProject) {
     setActiveProject(project ?? null);
@@ -257,6 +410,7 @@ export function ProjectsWorkspace({
     setActiveProject(project);
     setShareEnabled(project.shareEnabled);
     setShareExpiresAt(toDatetimeLocalValue(project.shareExpiresAt));
+    setSharePreset(project.shareExpiresAt ? "custom" : "forever");
     setSharePassword(project.sharePassword ?? "");
     setDialog("share");
   }
@@ -349,8 +503,23 @@ export function ProjectsWorkspace({
     if (saved) setMessage(publicEnabled ? "已公开到广场" : "已取消公开");
   }
 
+  function applySharePreset(preset: SharePreset) {
+    setSharePreset(preset);
+    if (preset === "forever") {
+      setShareExpiresAt("");
+      return;
+    }
+    if (preset === "custom") return;
+    const days = preset === "1d" ? 1 : preset === "7d" ? 7 : 30;
+    setShareExpiresAt(toDatetimeLocalValue(new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString()));
+  }
+
   async function saveShare() {
     if (!activeProject) return;
+    if (shareEnabled && sharePreset === "custom" && !shareExpiresAt) {
+      setError("请选择自定义时间");
+      return;
+    }
     const changes: Record<string, unknown> = {
       shareEnabled,
       shareExpiresAt: shareExpiresAt ? new Date(shareExpiresAt).toISOString() : null,
@@ -405,15 +574,41 @@ export function ProjectsWorkspace({
 
   async function removeProject(project: PrototypeProject) {
     const response = await fetch(withBasePath(`/api/projects/${project.id}`), { method: "DELETE" });
-    if (response.ok) {
-      setProjects((items) => items.filter((item) => item.id !== project.id));
-      setDeleteTarget(null);
-      setMessage("原型已删除");
+    const result = await response.json().catch(() => ({}));
+    setDeleteTarget(null);
+    if (!response.ok) {
+      setError(result.message ?? "删除失败");
+      return;
     }
-    else {
-      setDeleteTarget(null);
-      setError((await response.json()).message ?? "删除失败");
+    const deletedAt = typeof result.deletedAt === "string" ? result.deletedAt : new Date().toISOString();
+    setProjects((items) => items.filter((item) => item.id !== project.id));
+    setTrash((items) => [{ ...project, deletedAt, shareEnabled: false, isPublic: false }, ...items]);
+    setMessage("原型已移入回收站");
+  }
+
+  async function restoreProject(project: PrototypeProject) {
+    const response = await fetch(withBasePath(`/api/projects/${project.id}/restore`), { method: "POST" });
+    if (!response.ok) {
+      const result = await response.json().catch(() => ({}));
+      setError(result.message ?? "恢复失败");
+      return;
     }
+    setTrash((items) => items.filter((item) => item.id !== project.id));
+    setProjects((items) => [{ ...project, deletedAt: null }, ...items]);
+    setMessage("原型已恢复");
+  }
+
+  async function emptyTrash() {
+    const response = await fetch(withBasePath("/api/projects/trash"), { method: "DELETE" });
+    const result = await response.json().catch(() => ({}));
+    setConfirmEmptyTrash(false);
+    if (!response.ok) {
+      setError(result.message ?? "清空回收站失败");
+      return;
+    }
+    setTrash([]);
+    setMessage("回收站已清空");
+    router.refresh();
   }
 
   async function retryPreview(project: PrototypeProject) {
@@ -458,6 +653,7 @@ export function ProjectsWorkspace({
   }
 
   function openGroupDialog(group?: PrototypeGroup, parentId?: string) {
+    setGroupPanelOpen(false);
     setActiveGroup(group ?? null);
     setGroupName(group?.name ?? "");
     setGroupParentId(group ? group.parentId ?? "" : parentId ?? selectedGroup ?? "");
@@ -509,7 +705,7 @@ export function ProjectsWorkspace({
             >
               {hasChildren ? <ChevronRight size={13} /> : <span />}
             </button>
-            <button className="group-tree-name" type="button" onClick={() => { setSelectedGroup(group.id); setPage(1); setMobileGroupsOpen(false); }}>
+            <button className="group-tree-name" type="button" onClick={() => { setSelectedGroup(group.id); setTrashMode(false); setGroupPanelOpen(false); groupTriggerRef.current?.focus(); }}>
               <Folder size={16} />
               <span>{group.name}</span>
               <b>{groupProjectCount(group.id)}</b>
@@ -527,86 +723,396 @@ export function ProjectsWorkspace({
   }
 
   return (
-    <section className="projects-layout">
+    <section
+      className={`proto-workspace${mobileDetailOpen ? " is-mobile-detail" : ""}`}
+      onDragEnter={handleDragEnter}
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={(event) => void handleDrop(event)}
+    >
       <SuccessMessage message={message} onClose={() => setMessage("")} />
-      <aside className={`group-tree mobile-context-panel${mobileGroupsOpen ? " is-open" : ""}`} id="project-group-panel">
-        <div className="group-tree-head">
-          <span>原型分组</span>
-          <button className="icon-button" type="button" title="新增分组" onClick={() => openGroupDialog()}><FolderPlus size={17} /></button>
-        </div>
-        <div className="group-tree-scroll">
-          <button className={`group-item${selectedGroup === null ? " is-active" : ""}`} type="button" onClick={() => { setSelectedGroup(null); setPage(1); setMobileGroupsOpen(false); }}>
-            <Folder size={16} /><span>全部原型</span><b>{projects.length}</b>
-          </button>
-          {renderGroups(null)}
-        </div>
-        <div className="storage-budget">
-          <div><span>存储用量</span><b>{formatBytes(storageBytes)} / {formatBytes(storageLimitBytes)}</b></div>
-          <span className="storage-track"><i style={{ width: `${usagePercent}%` }} /></span>
-        </div>
-      </aside>
-      <button className={`mobile-context-backdrop${mobileGroupsOpen ? " is-open" : ""}`} type="button" aria-label="关闭原型分组" tabIndex={mobileGroupsOpen ? 0 : -1} onClick={() => setMobileGroupsOpen(false)} />
-
-      <div className="projects-main">
-        <header className="projects-toolbar">
+      {dropActive ? (
+        <div className="projects-drop-target" aria-hidden="true">
           <div>
-            <h1>我的原型</h1>
+            <UploadCloud size={28} />
+            <b>松开鼠标，上传原型</b>
+            <span>支持单 HTML、ZIP、RAR 或整个项目文件夹</span>
           </div>
-          <div className="projects-toolbar-actions">
-            <button className="ui-button mobile-context-trigger" type="button" aria-controls="project-group-panel" aria-expanded={mobileGroupsOpen} onClick={() => setMobileGroupsOpen(true)}><PanelLeft size={16} />分组</button>
-            <label className="search-box"><input className="ui-input" value={search} onChange={(event) => { setSearch(event.target.value); setPage(1); }} placeholder="搜索原型名称" /><Search size={15} /></label>
-            <span className="view-segment" aria-label="视图切换">
-              <button className={view === "card" ? "is-active" : ""} type="button" title="卡片视图" onClick={() => { setView("card"); setPage(1); }}><Grid2X2 size={16} /></button>
-              <button className={view === "list" ? "is-active" : ""} type="button" title="列表视图" onClick={() => { setView("list"); setPage(1); }}><List size={16} /></button>
-            </span>
-            <button className="ui-button ui-button-primary" type="button" onClick={() => openUpload()}><Plus size={16} />上传原型</button>
+        </div>
+      ) : null}
+
+      <aside className="proto-list-pane">
+        <header className="proto-pane-head">
+          <div className="proto-pane-title">
+            <h1>{trashMode ? "回收站" : "原型库"}</h1>
+            <span>{listItems.length} 个</span>
+          </div>
+          <div className="proto-pane-actions">
+            {!trashMode ? (
+              <button className="ui-button ui-button-primary proto-icon-button" type="button" title="上传原型" aria-label="上传原型" onClick={() => openUpload()}>
+                <Plus size={16} />
+              </button>
+            ) : null}
           </div>
         </header>
 
-        {error && !dialog ? <div className="inline-error">{error}</div> : null}
-        <div className="projects-results">
-        {filteredProjects.length === 0 ? (
-          <div className="empty-state"><FileCode2 size={42} /><b>暂无原型</b><p>支持 HTML、ZIP、RAR 或项目文件夹</p><button className="ui-button ui-button-primary" type="button" onClick={() => openUpload()}><UploadCloud size={16} />上传原型</button></div>
-        ) : view === "card" ? (
-          <div className="prototype-grid">
-            {pagedProjects.map((project, index) => (
-              <article className="prototype-card" key={project.id} role="link" tabIndex={0} aria-label={`打开原型 ${project.name}`} onClick={(event) => { if (!(event.target as HTMLElement).closest("a, button")) window.open(projectUrl(project), "_blank", "noopener,noreferrer"); }} onKeyDown={(event) => { if (event.key === "Enter") window.open(projectUrl(project), "_blank", "noopener,noreferrer"); }}>
-                <a className="prototype-preview" href={projectUrl(project)} target="_blank" rel="noreferrer">
-                  {project.previewUrl ? <Image src={project.previewUrl} alt={`${project.name}首页预览`} fill sizes="(max-width: 900px) 100vw, 360px" loading={index < 12 ? "eager" : "lazy"} unoptimized /> : <span className={`preview-loading${project.previewStatus === "failed" ? " is-failed" : ""}`}><LoaderCircle size={28} />{project.previewStatus === "failed" ? "预览图生成失败" : "预览图生成中"}</span>}
-                  <i><Eye size={14} />{project.visitCount}</i>
-                </a>
-                <div className="prototype-card-body">
-                  <div className="prototype-title-row">
-                    <a className="prototype-name" href={projectUrl(project)} target="_blank" rel="noreferrer" title={project.name}>{project.name}</a>
-                    <span className="prototype-title-tags">
-                      <span className={`status-tag${project.shareEnabled ? " status-tag-primary" : ""}`}>{project.shareEnabled ? "已共享" : "未共享"}</span>
-                      <span className={`status-tag${project.isPublic ? " status-tag-success" : ""}`}>{project.isPublic ? "已公开" : "未公开"}</span>
-                    </span>
-                  </div>
-                  <div className="prototype-meta"><span>{project.departmentName}</span><span>{formatDate(project.updatedAt)} 更新</span></div>
-                </div>
-                <div className={`prototype-actions${project.previewStatus === "failed" ? " is-dense" : ""}`}>
-                  <button type="button" title="编辑" aria-label="编辑" onClick={() => openEdit(project)}><Edit3 size={16} /><span className="action-label">编辑</span></button>
-                  <button type="button" title="更新" aria-label="更新" onClick={() => openUpload(project)}><RefreshCw size={16} /><span className="action-label">更新</span></button>
-                  <button type="button" title="公开" aria-label="公开" onClick={() => openPublic(project)}><Eye size={16} /><span className="action-label">公开</span></button>
-                  <button type="button" title="分享" aria-label="分享" onClick={() => openShare(project)}><Share2 size={16} /><span className="action-label">分享</span></button>
-                  <button type="button" title="下载原型" aria-label="下载原型" onClick={() => window.location.assign(downloadUrl(project))}><Download size={16} /><span className="action-label">下载</span></button>
-                  {project.previewStatus === "failed" ? <button type="button" title="重新生成预览图" aria-label="重新生成预览图" onClick={() => void retryPreview(project)}><RefreshCw size={16} /><span className="action-label">重试</span></button> : null}
-                  <button className="danger" type="button" title="删除原型" aria-label={`删除原型 ${project.name}`} onClick={() => setDeleteTarget({ type: "project", item: project })}><Trash2 size={16} /><span className="action-label">删除</span></button>
-                </div>
-              </article>
-            ))}
-          </div>
-        ) : (
-          <div className="data-table-wrap"><table className="data-table project-table responsive-table"><thead><tr><th className="serial-column">序号</th><th>原型名称</th><th>分组</th><th>公开</th><th>分享</th><th>访问量</th><th>更新时间</th><th>操作</th></tr></thead><tbody>
-            {pagedProjects.map((project, index) => <tr key={project.id}><td>{(safePage - 1) * pageSize + index + 1}</td><td><a className="table-project-name" href={projectUrl(project)} target="_blank" rel="noreferrer"><span className="table-thumb">{project.previewUrl ? <Image src={project.previewUrl} alt="" fill sizes="64px" loading={index < 12 ? "eager" : "lazy"} unoptimized /> : <LoaderCircle className={project.previewStatus === "failed" ? "" : "preview-spinner"} size={18} />}</span><span>{project.name}<small>{project.previewUrl ? formatBytes(project.fileSize) : project.previewStatus === "failed" ? "预览图生成失败" : "预览图生成中"}</small></span></a></td><td>{groups.find((item) => item.id === project.groupId)?.name ?? "未分组"}</td><td><span className={`status-dot${project.isPublic ? " is-on" : ""}`}>{project.isPublic ? project.categoryName : "未公开"}</span></td><td>{project.shareEnabled ? <span className="table-share-cell"><a className="table-share-link" href={shareUrl(project)} target="_blank" rel="noreferrer" title={shareUrl(project)}><Share2 size={13} /><span>{shareUrl(project)}</span></a><button className="icon-button table-copy-share" type="button" title="复制分享链接和密码" onClick={() => void copyShare(project)}><Copy size={14} /></button></span> : <span className="status-dot">已关闭</span>}</td><td>{project.visitCount}</td><td>{formatDate(project.updatedAt)}</td><td><div className="table-actions"><button className="icon-button" title="编辑" onClick={() => openEdit(project)}><Edit3 size={16} /></button><button className="icon-button" title="更新" onClick={() => openUpload(project)}><RefreshCw size={16} /></button><button className="icon-button" title="公开" onClick={() => openPublic(project)}><Eye size={16} /></button><button className="icon-button" title="分享" onClick={() => openShare(project)}><Share2 size={16} /></button><button className="icon-button" title="下载原型" onClick={() => window.location.assign(downloadUrl(project))}><Download size={16} /></button>{project.previewStatus === "failed" ? <button className="icon-button" title="重新生成预览图" onClick={() => void retryPreview(project)}><RefreshCw size={16} /></button> : null}<button className="icon-button danger" title="删除" onClick={() => setDeleteTarget({ type: "project", item: project })}><Trash2 size={16} /></button></div></td></tr>)}
-          </tbody></table></div>
-        )}
+        <div className="proto-list-tools">
+          <label className="search-box">
+            <input
+              className="ui-input"
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+              placeholder="搜索原型名称"
+              aria-label="搜索原型名称"
+            />
+            <Search size={15} />
+          </label>
+          {!trashMode ? (
+            <div className="proto-filter-row">
+              <div className="proto-segment" role="tablist" aria-label="原型筛选">
+                {([
+                  ["all", "全部"],
+                  ["public", "已公开"],
+                  ["shared", "已共享"],
+                ] as const).map(([value, label]) => (
+                  <button
+                    key={value}
+                    className={statusFilter === value ? "is-active" : ""}
+                    type="button"
+                    role="tab"
+                    aria-selected={statusFilter === value}
+                    onClick={() => setStatusFilter(value)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <div className="proto-group-anchor">
+                <button
+                  ref={groupTriggerRef}
+                  className={`proto-group-trigger${selectedGroup ? " is-active" : ""}`}
+                  type="button"
+                  title={selectedGroup ? `分组：${selectedGroupName}` : "选择原型分组"}
+                  aria-label={selectedGroup ? `原型分组：${selectedGroupName}` : "选择原型分组"}
+                  aria-haspopup="true"
+                  aria-expanded={groupPanelOpen}
+                  onClick={() => setGroupPanelOpen((value) => !value)}
+                >
+                  <Folder size={13} />
+                  <span>{selectedGroupName}</span>
+                  <ChevronDown size={12} />
+                </button>
+                {groupPanelOpen ? (
+                  <>
+                    <button className="proto-popover-backdrop" type="button" aria-label="关闭分组面板" onClick={() => setGroupPanelOpen(false)} />
+                    <div className="proto-group-popover" role="group" aria-label="原型分组">
+                      <div className="group-tree-head">
+                        <span>原型分组</span>
+                        <button className="icon-button" type="button" title="新增分组" onClick={() => { setGroupPanelOpen(false); openGroupDialog(); }}>
+                          <FolderPlus size={17} />
+                        </button>
+                      </div>
+                      <div className="group-tree-scroll">
+                        <button
+                          className={`group-item${selectedGroup === null ? " is-active" : ""}`}
+                          type="button"
+                          onClick={() => { setSelectedGroup(null); setTrashMode(false); setGroupPanelOpen(false); groupTriggerRef.current?.focus(); }}
+                        >
+                          <Folder size={16} /><span>全部原型</span><b>{projects.length}</b>
+                        </button>
+                        {renderGroups(null)}
+                      </div>
+                      <div className="group-tree-trash">
+                        <button
+                          className="group-item"
+                          type="button"
+                          onClick={() => { setGroupPanelOpen(false); switchTrashMode(true); }}
+                        >
+                          <Trash2 size={16} /><span>回收站</span><b>{trash.length}</b>
+                        </button>
+                      </div>
+                    </div>
+                  </>
+                ) : null}
+              </div>
+            </div>
+          ) : null}
         </div>
-        {filteredProjects.length ? <Pagination total={filteredProjects.length} page={safePage} pageSize={pageSize} pageSizeOptions={view === "card" ? [12, 24, 48] : [20, 50, 100]} onPageChange={setPage} onPageSizeChange={(value) => { if (view === "card") setCardPageSize(value); else setListPageSize(value); setPage(1); }} /> : null}
-      </div>
 
-      <ConfirmDialog open={Boolean(deleteTarget)} title={deleteTarget ? `删除“${deleteTarget.item.name}”？` : "确认删除？"} description={deleteTarget?.type === "group" ? "分组删除后无法恢复，请先确认分组内没有原型。" : "原型文件、预览和分享入口将一并删除，此操作无法恢复。"} onCancel={() => setDeleteTarget(null)} onConfirm={() => { if (deleteTarget?.type === "group") void removeGroup(deleteTarget.item); if (deleteTarget?.type === "project") void removeProject(deleteTarget.item); }} />
+        <div className="proto-list-scroll" ref={listScrollRef}>
+          {listItems.length === 0 ? (
+            <div className="proto-list-empty">{trashMode ? "回收站为空" : "没有匹配的原型"}</div>
+          ) : (
+            listBuckets.map((bucket) => (
+              <div className="proto-list-group" key={bucket.label}>
+                <div className="proto-list-group-label">{bucket.label}</div>
+                {bucket.items.map((project) => (
+                  <button
+                    className={`proto-row${currentProject?.id === project.id ? " is-active" : ""}`}
+                    type="button"
+                    key={project.id}
+                    aria-current={currentProject?.id === project.id}
+                    onClick={() => selectProject(project.id)}
+                  >
+                    <span className="proto-row-thumb">
+                      {project.previewUrl
+                        ? <Image src={project.previewUrl} alt="" fill sizes="44px" unoptimized />
+                        : <FileCode2 size={15} />}
+                    </span>
+                    <span className="proto-row-main">
+                      <span className="proto-row-top">
+                        <b>{project.name}</b>
+                        <time>{relativeLabel(trashMode ? project.deletedAt ?? project.updatedAt : project.updatedAt)}</time>
+                      </span>
+                      <span className="proto-row-sub">
+                        {trashMode
+                          ? `删除于 ${formatDate(project.deletedAt ?? project.updatedAt)}`
+                          : `${categoryLabel(project)} · ${project.departmentName}`}
+                      </span>
+                    </span>
+                    {!trashMode && (project.isPublic || project.shareEnabled) ? (
+                      <span className="proto-row-flags">
+                        {project.isPublic ? <Globe2 size={12} aria-label="已公开" /> : null}
+                        {project.shareEnabled ? <Link2 size={12} aria-label="已共享" /> : null}
+                      </span>
+                    ) : null}
+                  </button>
+                ))}
+              </div>
+            ))
+          )}
+        </div>
+
+        <footer className="proto-list-foot">
+          <button className={`proto-foot-link${trashMode ? " is-active" : ""}`} type="button" onClick={() => switchTrashMode(!trashMode)}>
+            <Trash2 size={15} />回收站<b>{trash.length}</b>
+          </button>
+          <div className="proto-storage">
+            <div><span>存储用量</span><b>{formatBytes(storageBytes)} / {formatBytes(storageLimitBytes)}</b></div>
+            <span className="storage-track"><i style={{ width: `${usagePercent}%` }} /></span>
+          </div>
+        </footer>
+      </aside>
+
+      <section className="proto-detail-pane">
+        <header className="proto-pane-head">
+          <div className="proto-pane-title">
+            <button className="icon-button proto-back" type="button" title="返回列表" aria-label="返回列表" onClick={() => setMobileDetailOpen(false)}>
+              <ChevronLeft size={17} />
+            </button>
+            <h1>{trashMode ? "回收站预览" : "原型预览"}</h1>
+            <span>{listItems.length ? `${currentIndex + 1} / ${listItems.length}` : "0 / 0"}</span>
+          </div>
+          <div className="proto-pane-actions">
+            <button className="icon-button" type="button" title="上一个" aria-label="上一个" disabled={!previousProject} onClick={() => previousProject && selectProject(previousProject.id)}>
+              <ChevronUp size={17} />
+            </button>
+            <button className="icon-button" type="button" title="下一个" aria-label="下一个" disabled={!nextProject} onClick={() => nextProject && selectProject(nextProject.id)}>
+              <ChevronDown size={17} />
+            </button>
+            {currentProject ? (
+              <a className="icon-button" href={projectUrl(currentProject)} target="_blank" rel="noreferrer" title="打开原型" aria-label="打开原型">
+                <ExternalLink size={17} />
+              </a>
+            ) : null}
+            {currentProject && !trashMode ? (
+              <button className="icon-button" type="button" title="分享设置" aria-label="分享设置" onClick={() => openShare(currentProject)}>
+                <Share2 size={17} />
+              </button>
+            ) : null}
+            {currentProject && currentProject.previewStatus === "failed" ? (
+              <button className="icon-button" type="button" title="重新生成预览图" aria-label="重新生成预览图" onClick={() => void retryPreview(currentProject)}>
+                <RefreshCw size={17} />
+              </button>
+            ) : null}
+          </div>
+        </header>
+
+        <div className="proto-detail-scroll">
+          {currentProject ? (
+            <>
+              <div className="proto-detail-title">
+                <h2>{currentProject.name}</h2>
+                <div className="proto-detail-tags">
+                  {trashMode ? (
+                    <span className="status-tag">已移入回收站</span>
+                  ) : (
+                    <>
+                      <span className={`status-tag${currentProject.isPublic ? " status-tag-success" : ""}`}>{currentProject.isPublic ? "已公开" : "未公开"}</span>
+                      <span className={`status-tag${currentProject.shareEnabled ? " status-tag-primary" : ""}`}>{currentProject.shareEnabled ? "已共享" : "未共享"}</span>
+                      <span className="status-tag">{categoryLabel(currentProject)}</span>
+                    </>
+                  )}
+                </div>
+                <p>
+                  {currentProject.ownerName} · {currentProject.departmentName} · 更新于{" "}
+                  {new Date(currentProject.updatedAt).toLocaleString("zh-CN", { hour12: false })} ·{" "}
+                  <span className="proto-visit-count">{currentProject.visitCount}</span> 次访问
+                </p>
+              </div>
+
+              <a
+                className="proto-preview-frame"
+                href={trashMode ? undefined : projectUrl(currentProject)}
+                target={trashMode ? undefined : "_blank"}
+                rel="noreferrer"
+                aria-label={`预览 ${currentProject.name}`}
+                onClick={trashMode ? (event) => event.preventDefault() : undefined}
+              >
+                {currentProject.previewUrl ? (
+                  <Image
+                    src={currentProject.previewUrl}
+                    alt={`${currentProject.name}首页预览`}
+                    fill
+                    sizes="(max-width: 1200px) 100vw, 60vw"
+                    unoptimized
+                  />
+                ) : (
+                  <span className={`proto-preview-empty${currentProject.previewStatus === "failed" ? " is-failed" : ""}`}>
+                    {currentProject.previewStatus === "failed" ? (
+                      <>
+                        <FileCode2 size={28} />
+                        <b>预览图生成失败</b>
+                        <button className="ui-button ui-button-sm" type="button" onClick={(event) => { event.preventDefault(); void retryPreview(currentProject); }}>
+                          重新生成
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <LoaderCircle className="preview-spinner" size={26} />
+                        <b>预览图生成中</b>
+                      </>
+                    )}
+                  </span>
+                )}
+                {trashMode ? (
+                  <span className="proto-preview-note"><Trash2 size={13} />已移入回收站，不可预览</span>
+                ) : (
+                  <span className="proto-preview-cta"><ExternalLink size={14} />打开原型</span>
+                )}
+              </a>
+
+              <div className="proto-detail-actions">
+                {trashMode ? (
+                  <>
+                    <button className="ui-button ui-button-primary" type="button" onClick={() => void restoreProject(currentProject)}>
+                      <RotateCcw size={16} />恢复原型
+                    </button>
+                    <button className="ui-button ui-button-danger" type="button" disabled={trash.length === 0} onClick={() => setConfirmEmptyTrash(true)}>
+                      <Trash2 size={16} />清空回收站
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button className="ui-button" type="button" onClick={() => openEdit(currentProject)}><Edit3 size={16} />编辑信息</button>
+                    <button className="ui-button" type="button" onClick={() => openUpload(currentProject)}><RefreshCw size={16} />更新文件</button>
+                    <button className="ui-button" type="button" onClick={() => window.location.assign(downloadUrl(currentProject))}><Download size={16} />下载</button>
+                    <button className="ui-button" type="button" onClick={() => openShare(currentProject)}><Share2 size={16} />分享设置</button>
+                    <button className="ui-button proto-compact-only" type="button" onClick={() => openPublic(currentProject)}><Eye size={16} />公开设置</button>
+                    <button className="ui-button ui-button-danger proto-compact-only" type="button" onClick={() => setDeleteTarget({ type: "project", item: currentProject })}><Trash2 size={16} />移入回收站</button>
+                  </>
+                )}
+              </div>
+            </>
+          ) : (
+            <div className="proto-detail-empty">
+              <FileCode2 size={30} />
+              <b>{trashMode ? "回收站为空" : filteredProjects.length ? "选择一个原型查看预览" : projects.length ? "没有匹配的原型" : "还没有原型"}</b>
+              <p>{trashMode ? "删除的原型会先放到这里，可随时恢复。" : projects.length ? "调整关键词或筛选条件后再试。" : "上传 HTML、ZIP、RAR 或项目文件夹后，会自动生成首页预览。"}</p>
+              {!trashMode ? (
+                <button className="ui-button ui-button-primary" type="button" onClick={() => openUpload()}>
+                  <UploadCloud size={16} />上传原型
+                </button>
+              ) : null}
+            </div>
+          )}
+        </div>
+      </section>
+
+      <aside className="proto-info-pane">
+        {currentProject ? (
+          <>
+            <div className="proto-owner">
+              <span className="proto-owner-avatar">{currentProject.ownerName.slice(0, 1)}</span>
+              <b>{currentProject.ownerName}</b>
+              <small>{currentProject.departmentName}</small>
+            </div>
+            <div className="proto-info-actions">
+              {trashMode ? (
+                <button className="ui-button ui-button-primary" type="button" onClick={() => void restoreProject(currentProject)}>
+                  <RotateCcw size={16} />恢复原型
+                </button>
+              ) : (
+                <a className="ui-button ui-button-primary" href={projectUrl(currentProject)} target="_blank" rel="noreferrer">
+                  <ExternalLink size={16} />打开原型
+                </a>
+              )}
+              {!trashMode ? (
+                <button className="ui-button" type="button" onClick={() => openShare(currentProject)}>
+                  <Share2 size={16} />分享
+                </button>
+              ) : null}
+            </div>
+
+            <section className="proto-info-section">
+              <h3>详情</h3>
+              <dl className="proto-info-list">
+                <div><dt>业务分类</dt><dd>{categoryLabel(currentProject)}</dd></div>
+                <div><dt>所属分组</dt><dd>{groups.find((group) => group.id === currentProject.groupId)?.name ?? "未分组"}</dd></div>
+                <div><dt>文件大小</dt><dd>{formatBytes(currentProject.fileSize)}</dd></div>
+                <div><dt>访问量</dt><dd>{currentProject.visitCount}</dd></div>
+                <div><dt>创建时间</dt><dd>{new Date(currentProject.createdAt).toLocaleDateString("zh-CN")}</dd></div>
+                <div><dt>更新时间</dt><dd>{new Date(currentProject.updatedAt).toLocaleString("zh-CN", { hour12: false })}</dd></div>
+                {trashMode && currentProject.deletedAt ? (
+                  <div><dt>删除时间</dt><dd>{new Date(currentProject.deletedAt).toLocaleString("zh-CN", { hour12: false })}</dd></div>
+                ) : null}
+              </dl>
+            </section>
+
+            {!trashMode ? (
+              <section className="proto-info-section">
+                <h3>分享状态</h3>
+                <dl className="proto-info-list">
+                  <div><dt>公开广场</dt><dd><span className={`status-tag${currentProject.isPublic ? " status-tag-success" : ""}`}>{currentProject.isPublic ? "已公开" : "未公开"}</span></dd></div>
+                  <div><dt>分享链接</dt><dd><span className={`status-tag${currentProject.shareEnabled ? " status-tag-primary" : ""}`}>{currentProject.shareEnabled ? "已开启" : "已关闭"}</span></dd></div>
+                  {currentProject.shareEnabled ? (
+                    <div><dt>有效期</dt><dd>{currentProject.shareExpiresAt ? new Date(currentProject.shareExpiresAt).toLocaleDateString("zh-CN") : "长期有效"}</dd></div>
+                  ) : null}
+                  {currentProject.shareEnabled ? (
+                    <div><dt>访问密码</dt><dd>{currentProject.shareHasPassword ? "已设置" : "无"}</dd></div>
+                  ) : null}
+                </dl>
+                <div className="proto-info-buttons">
+                  <button className="ui-button ui-button-sm" type="button" onClick={() => openPublic(currentProject)}><Eye size={14} />公开设置</button>
+                  {currentProject.shareEnabled ? (
+                    <button className="ui-button ui-button-sm" type="button" onClick={() => void copyShare(currentProject)}><Copy size={14} />复制分享</button>
+                  ) : null}
+                </div>
+              </section>
+            ) : null}
+
+            <div className="proto-info-foot">
+              {!trashMode ? (
+                <button className="ui-button ui-button-danger" type="button" onClick={() => setDeleteTarget({ type: "project", item: currentProject })}>
+                  <Trash2 size={15} />移入回收站
+                </button>
+              ) : null}
+            </div>
+          </>
+        ) : (
+          <div className="proto-info-empty">选择原型后显示详细信息</div>
+        )}
+      </aside>
+
+      <ConfirmDialog open={Boolean(deleteTarget)} title={deleteTarget ? `删除“${deleteTarget.item.name}”？` : "确认删除？"} description={deleteTarget?.type === "group" ? "分组删除后无法恢复，请先确认分组内没有原型。" : "原型将移入回收站，可随时恢复；清空回收站后才会彻底删除。"} onCancel={() => setDeleteTarget(null)} onConfirm={() => { if (deleteTarget?.type === "group") void removeGroup(deleteTarget.item); if (deleteTarget?.type === "project") void removeProject(deleteTarget.item); }} />
+
+      <ConfirmDialog
+        open={confirmEmptyTrash}
+        title="清空回收站？"
+        description="请谨慎操作，清空回收站后无法恢复，可单独恢复某一个项目。"
+        onCancel={() => setConfirmEmptyTrash(false)}
+        onConfirm={() => void emptyTrash()}
+      />
 
       {dialog === "upload" ? <Modal title={activeProject ? "更新原型" : "上传原型"} onClose={closeDialog} footer={<><button className="ui-button" onClick={closeDialog}>取消</button><button className="ui-button ui-button-primary" disabled={loading || !uploadSelection} onClick={() => void uploadSelected()}><UploadCloud size={16} />{loading ? "正在处理..." : activeProject ? "确认更新" : "确认上传"}</button></>}>
         <div className="dialog-form">
@@ -622,7 +1128,73 @@ export function ProjectsWorkspace({
 
       {dialog === "public" && activeProject ? <Modal title="公开设置" onClose={closeDialog} footer={<><button className="ui-button" onClick={closeDialog}>取消</button><button className="ui-button ui-button-primary" disabled={loading} onClick={() => void savePublic()}>{loading ? "保存中..." : "保存公开设置"}</button></>}><div className="dialog-form"><div className="share-switch-row"><div><b>公开到广场</b><p>开启后，所有已登录人员均可在公开广场访问。</p></div><button className={`toggle-switch${publicEnabled ? " is-on" : ""}`} type="button" role="switch" aria-label="公开到广场" aria-checked={publicEnabled} onClick={() => setPublicEnabled((value) => !value)} /></div>{publicEnabled ? <label className="form-field"><span className="form-label form-label-required">业务分类</span><PlatformSelect value={categoryId} onChange={setCategoryId} placeholder="请选择一级分类" options={categories.filter((item) => item.enabled).map((category) => ({ value: category.id, label: category.name }))} /></label> : null}{error ? <div className="field-error">{error}</div> : null}</div></Modal> : null}
 
-      {dialog === "share" && activeProject ? <Modal title="分享设置" onClose={closeDialog} footer={<><button className="ui-button" onClick={closeDialog}>取消</button><button className="ui-button ui-button-primary" disabled={loading} onClick={() => void saveShare()}>{loading ? "保存中..." : "保存分享设置"}</button></>}><div className="dialog-form"><div className="share-switch-row"><div><b>开启分享链接</b><p>开启后，获得分享链接的人员可访问原型。</p></div><button className={`toggle-switch${shareEnabled ? " is-on" : ""}`} type="button" role="switch" aria-label="开启分享" aria-checked={shareEnabled} onClick={() => setShareEnabled((value) => !value)} /></div>{shareEnabled ? <><label className="form-field"><span className="form-label">截止时间</span><input className="ui-input" type="datetime-local" value={shareExpiresAt} onChange={(event) => setShareExpiresAt(event.target.value)} /><span className="field-help">不填写表示永久有效</span></label><label className="form-field"><span className="form-label">访问密码</span><input className="ui-input" type="text" value={sharePassword} onChange={(event) => setSharePassword(event.target.value)} placeholder="留空表示无需密码" maxLength={64} /></label><div className="form-field"><span className="share-details-heading"><span className="form-label">分享信息</span><button className="icon-button" type="button" title="复制分享信息" aria-label="复制分享信息" onClick={() => void copyCurrentShareDetails()}><Copy size={15} /></button></span><pre className="share-details-preview">{formatShareDetails({ ...activeProject, sharePassword, shareExpiresAt: shareExpiresAt ? new Date(shareExpiresAt).toISOString() : null }, shareUrl(activeProject))}</pre></div></> : null}{error ? <div className="field-error">{error}</div> : null}</div></Modal> : null}
+      {dialog === "share" && activeProject ? (
+        <Modal
+          title="分享设置"
+          onClose={closeDialog}
+          footer={<><button className="ui-button" onClick={closeDialog}>取消</button><button className="ui-button ui-button-primary" disabled={loading} onClick={() => void saveShare()}>{loading ? "保存中..." : "保存分享设置"}</button></>}
+        >
+          <div className="dialog-form">
+            <div className="share-switch-row">
+              <div><b>开启分享链接</b><p>开启后，获得分享链接的人员可访问原型。</p></div>
+              <button className={`toggle-switch${shareEnabled ? " is-on" : ""}`} type="button" role="switch" aria-label="开启分享" aria-checked={shareEnabled} onClick={() => setShareEnabled((value) => !value)} />
+            </div>
+            {shareEnabled ? (
+              <>
+                <label className="form-field">
+                  <span className="form-label">有效期</span>
+                  <PlatformSelect
+                    value={sharePreset}
+                    onChange={(value) => applySharePreset(value as SharePreset)}
+                    options={[
+                      { value: "1d", label: "1 天" },
+                      { value: "7d", label: "7 天" },
+                      { value: "30d", label: "30 天" },
+                      { value: "forever", label: "永久有效" },
+                      { value: "custom", label: "自定义时间" },
+                    ]}
+                  />
+                  <span className="field-help">
+                    {sharePreset === "forever"
+                      ? "链接长期有效，可随时关闭"
+                      : shareExpiresAt
+                        ? `截止 ${new Date(shareExpiresAt).toLocaleString("zh-CN", { hour12: false })}`
+                        : "请选择自定义时间"}
+                  </span>
+                </label>
+                {sharePreset === "custom" ? (
+                  <label className="form-field">
+                    <span className="form-label">截止时间</span>
+                    <input className="ui-input" type="datetime-local" aria-label="截止时间" value={shareExpiresAt} onChange={(event) => setShareExpiresAt(event.target.value)} />
+                  </label>
+                ) : null}
+                <div className="form-field">
+                  <span className="share-details-heading">
+                    <span className="form-label">访问密码</span>
+                    <button
+                      className="ui-button ui-button-sm"
+                      type="button"
+                      title="生成随机密码"
+                      onClick={() => setSharePassword(createTemporaryPassword())}
+                    >
+                      随机密码
+                    </button>
+                  </span>
+                  <input className="ui-input" type="text" aria-label="访问密码" value={sharePassword} onChange={(event) => setSharePassword(event.target.value)} placeholder="留空表示无需密码" maxLength={64} autoComplete="off" />
+                </div>
+                <div className="form-field">
+                  <span className="share-details-heading">
+                    <span className="form-label">分享信息</span>
+                    <button className="icon-button" type="button" title="复制分享信息" aria-label="复制分享信息" onClick={() => void copyCurrentShareDetails()}><Copy size={15} /></button>
+                  </span>
+                  <pre className="share-details-preview">{formatShareDetails({ ...activeProject, sharePassword, shareExpiresAt: shareExpiresAt ? new Date(shareExpiresAt).toISOString() : null }, shareUrl(activeProject))}</pre>
+                </div>
+              </>
+            ) : null}
+            {error ? <div className="field-error">{error}</div> : null}
+          </div>
+        </Modal>
+      ) : null}
 
       {dialog === "group" ? <Modal title={activeGroup ? "编辑分组" : "新增分组"} onClose={closeDialog} footer={<><button className="ui-button" onClick={closeDialog}>取消</button><button className="ui-button ui-button-primary" disabled={loading} onClick={() => void saveGroup()}>{activeGroup ? <Edit3 size={16} /> : <FolderPlus size={16} />}{loading ? "保存中..." : "保存"}</button></>}><div className="dialog-form"><label className="form-field"><span className="form-label form-label-required">分组名称</span><input className="ui-input" value={groupName} onChange={(event) => setGroupName(event.target.value)} placeholder="请输入分组名称" maxLength={30} autoFocus /></label><label className="form-field"><span className="form-label">上级分组</span><PlatformTreeSelect value={groupParentId} onChange={setGroupParentId} emptyLabel="无，作为一级分组" nodes={groups.filter((group) => !activeGroup || !groupDescendantIds(activeGroup.id).has(group.id)).map((group) => ({ id: group.id, label: group.name, parentId: group.parentId }))} /></label>{error ? <div className="field-error">{error}</div> : null}</div></Modal> : null}
     </section>

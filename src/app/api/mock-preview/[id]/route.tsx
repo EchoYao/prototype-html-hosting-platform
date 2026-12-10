@@ -17,7 +17,7 @@ export async function GET(
     });
   }
   const project = await getProjectById(id);
-  const name = project?.name ?? "产品原型";
+  const name = project && !project.deletedAt ? project.name : "产品原型";
   return new ImageResponse(
     <div style={{ width: "100%", height: "100%", display: "flex", background: "#f5f7fa", color: "#223355", fontFamily: "sans-serif" }}>
       <div style={{ width: 180, display: "flex", flexDirection: "column", padding: 20, background: "#ffffff", borderRight: "1px solid #e1e6ef" }}>

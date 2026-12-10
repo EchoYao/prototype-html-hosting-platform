@@ -44,7 +44,7 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
 
   const { id } = await context.params;
   const project = await getProjectById(id);
-  if (!project || !(await canDownloadProject(user, project))) {
+  if (!project || project.deletedAt || !(await canDownloadProject(user, project))) {
     return NextResponse.json({ message: "原型不存在或无权下载" }, { status: 404 });
   }
 

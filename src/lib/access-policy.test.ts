@@ -8,6 +8,8 @@ const actor: UserProfile = {
   name: "林子",
   departmentId: "dept-1",
   departmentName: "产品中心",
+  departmentIds: ["dept-1"],
+  departmentNames: ["产品中心"],
   role: "user",
   status: "active",
   mustChangePassword: false,

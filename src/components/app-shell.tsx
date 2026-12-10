@@ -12,7 +12,7 @@ import {
   LogOut,
   Menu,
   PanelLeftClose,
-  PanelLeftOpen,
+  PanelsTopLeft,
   Tags,
   UserRound,
   UsersRound,
@@ -81,6 +81,7 @@ export function AppShell({ user, children }: { user: UserProfile; children: Reac
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const hydrated = useSyncExternalStore(subscribeToHydration, () => true, () => false);
   const userMenuRef = useRef<HTMLDivElement>(null);
+  const sidebarUserRef = useRef<HTMLDivElement>(null);
 
   const isAdmin = user.role !== "user";
   const isSuperAdmin = user.role === "super_admin";
@@ -89,7 +90,9 @@ export function AppShell({ user, children }: { user: UserProfile; children: Reac
   useEffect(() => {
     const onDocumentClick = (event: MouseEvent) => {
       const target = event.target as Node;
-      if (!userMenuRef.current?.contains(target)) setUserMenuOpen(false);
+      if (!userMenuRef.current?.contains(target) && !sidebarUserRef.current?.contains(target)) {
+        setUserMenuOpen(false);
+      }
     };
     document.addEventListener("click", onDocumentClick);
     return () => document.removeEventListener("click", onDocumentClick);
@@ -125,7 +128,38 @@ export function AppShell({ user, children }: { user: UserProfile; children: Reac
       <a className="skip-link" href="#main-content">跳到主内容</a>
 
       <aside className="sidenav" id="primary-sidenav" aria-label="主导航">
-        <Brand compact />
+        <div className="sidenav-brand-row">
+          {collapsed ? (
+            <button
+              className="sidenav-logo-button"
+              type="button"
+              title="展开导航"
+              aria-label="展开导航"
+              aria-controls="primary-sidenav"
+              aria-expanded={false}
+              onClick={() => setCollapsed(false)}
+            >
+              <span className="app-brand-mark">
+                <PanelsTopLeft size={20} strokeWidth={1.8} aria-hidden="true" />
+              </span>
+            </button>
+          ) : (
+            <>
+              <Brand compact />
+              <button
+                className="sidenav-collapse"
+                type="button"
+                title="收起导航"
+                aria-label="收起导航"
+                aria-controls="primary-sidenav"
+                aria-expanded
+                onClick={() => setCollapsed(true)}
+              >
+                <PanelLeftClose size={16} />
+              </button>
+            </>
+          )}
+        </div>
         <nav className="sidenav-nav">
           <section className="sidenav-section">
             <div className="sidenav-heading">原型管理</div>
@@ -143,18 +177,35 @@ export function AppShell({ user, children }: { user: UserProfile; children: Reac
             </section>
           ) : null}
         </nav>
-        <div className="sidenav-footer">
+        <div className="sidenav-user" ref={sidebarUserRef}>
           <button
-            className="sidenav-collapse"
+            className="sidenav-user-trigger"
             type="button"
-            title={collapsed ? "展开导航" : "收起导航"}
-            aria-label={collapsed ? "展开导航" : "收起导航"}
-            aria-expanded={!collapsed}
-            onClick={() => setCollapsed((value) => !value)}
+            aria-label={`${user.name}，${user.departmentName}`}
+            aria-haspopup="menu"
+            aria-expanded={userMenuOpen}
+            onClick={() => setUserMenuOpen((value) => !value)}
           >
-            {collapsed ? <PanelLeftOpen size={17} /> : <PanelLeftClose size={17} />}
-            <span className="sidenav-link-label">收起导航</span>
+            <span className="sidenav-avatar">{user.name.slice(0, 1)}</span>
+            <span className="sidenav-user-meta">
+              <b>{user.name}</b>
+              <small>{user.departmentName}</small>
+            </span>
+            <ChevronDown size={14} aria-hidden="true" />
           </button>
+          {userMenuOpen ? (
+            <div className="user-dropdown is-up" role="menu">
+              <Link href="/profile" role="menuitem" onClick={() => setUserMenuOpen(false)}>
+                <UserRound size={16} />个人资料
+              </Link>
+              <Link href="/change-password" role="menuitem" onClick={() => setUserMenuOpen(false)}>
+                <KeyRound size={16} />修改密码
+              </Link>
+              <button className="danger" type="button" role="menuitem" onClick={logout}>
+                <LogOut size={16} />退出登录
+              </button>
+            </div>
+          ) : null}
         </div>
       </aside>
 

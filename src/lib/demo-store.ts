@@ -38,7 +38,7 @@ function createStore(): DemoStore {
     { id: "dept-design", name: "用户体验组", parentId: "dept-root", sortOrder: 2 },
   ];
 
-  const users: UserProfile[] = [
+  const users: UserProfile[] = ([
     {
       id: "user-admin",
       account: "admin",
@@ -91,7 +91,11 @@ function createStore(): DemoStore {
       storageQuotaBytes: 1024 * 1024 * 1024,
       createdAt: isoDaysAgo(18),
     },
-  ];
+  ] as const).map((user) => ({
+    ...user,
+    departmentIds: [user.departmentId],
+    departmentNames: [user.departmentName],
+  }));
 
   const categories: BusinessCategory[] = [
     { id: "cat-collaboration", name: "协作工具", sortOrder: 1, enabled: true },

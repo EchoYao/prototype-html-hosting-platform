@@ -15,7 +15,7 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
   if (!user) return NextResponse.json({ message: "请先登录" }, { status: 401 });
   const { id } = await context.params;
   const project = await getProjectById(id);
-  if (!project || !(await canViewProject(user, project))) {
+  if (!project || project.deletedAt || !(await canViewProject(user, project))) {
     return NextResponse.json({ message: "原型不存在或无权查看" }, { status: 404 });
   }
   return NextResponse.json({
@@ -36,7 +36,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   if (!user) return NextResponse.json({ message: "请先登录" }, { status: 401 });
   const { id } = await context.params;
   const project = await getProjectById(id);
-  if (!project || !(await canManageProject(user, project))) {
+  if (!project || project.deletedAt || !(await canManageProject(user, project))) {
     return NextResponse.json({ message: "原型不存在或无权操作" }, { status: 404 });
   }
   if (isDemoMode) {

@@ -34,15 +34,15 @@ export async function verifyCaptchaToken(token: string | undefined, answer: stri
 
 export function createCaptchaSvg(answer: string) {
   const lines = Array.from({ length: 5 }, (_, index) => {
-    const y = 5 + index * 6;
-    return `<path d="M0 ${y} C 24 ${y + 8}, 68 ${y - 7}, 96 ${y + 3}" stroke="#${index % 2 ? "8EA1C2" : "5D78A7"}" stroke-opacity=".35" fill="none"/>`;
+    const y = 7 + index * 7;
+    return `<path d="M4 ${y} C 28 ${y + 8}, 68 ${y - 7}, 92 ${y + 3}" stroke="#${index % 2 ? "9AA6B8" : "6C7A90"}" stroke-opacity=".3" fill="none"/>`;
   }).join("");
   const text = answer
     .split("")
     .map(
       (char, index) =>
-        `<text x="${14 + index * 21}" y="23" font-size="18" font-family="Arial" font-weight="700" fill="#223355" transform="rotate(${index % 2 ? 7 : -6} ${14 + index * 21} 23)">${char}</text>`,
+        `<text x="${15 + index * 20}" y="27" font-size="18" font-family="Arial, sans-serif" font-weight="700" fill="#1f1f1f" transform="rotate(${index % 2 ? 6 : -5} ${15 + index * 20} 27)">${char}</text>`,
     )
     .join("");
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="96" height="32" viewBox="0 0 96 32"><rect width="96" height="32" rx="4" fill="#F5F7FA"/>${lines}${text}</svg>`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="96" height="40" viewBox="0 0 96 40"><rect width="96" height="40" rx="8" fill="#F8F8F7"/>${lines}${text}</svg>`;
 }

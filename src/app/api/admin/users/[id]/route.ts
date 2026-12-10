@@ -12,7 +12,7 @@ import { readRequestJson } from "@/lib/request-json";
 
 const schema = z.object({
   name: z.string().trim().min(1).max(40).optional(),
-  departmentId: z.string().min(1).optional(),
+  departmentIds: z.array(z.string().min(1)).min(1, "请至少选择一个部门").max(20).optional(),
   role: z.enum(["user", "admin", "super_admin"]).optional(),
   status: z.enum(["active", "disabled"]).optional(),
   storageQuotaBytes: z.number().int().min(5 * 1024 * 1024).max(1024 * 1024 * 1024 * 1024).optional(),
@@ -27,7 +27,13 @@ async function contextFor(request: Request, id: string) {
   }
   const target = (await listUsers()).find((item) => item.id === id);
   const allowed = await getAllowedDepartmentIds(actor);
-  if (!target || (actor.role !== "super_admin" && (!allowed.has(target.departmentId) || target.role !== "user"))) {
+  const targetDepartments = target
+    ? (target.departmentIds?.length ? target.departmentIds : [target.departmentId])
+    : [];
+  if (
+    !target
+    || (actor.role !== "super_admin" && (target.role !== "user" || !targetDepartments.some((id) => allowed.has(id))))
+  ) {
     return { error: NextResponse.json({ message: "人员不存在或超出管理范围" }, { status: 404 }) };
   }
   return { actor, target, allowed };
@@ -60,10 +66,10 @@ export async function PATCH(request: Request, routeContext: { params: Promise<{ 
   if (info.actor!.role !== "super_admin" && parsed.data.role !== undefined) {
     return NextResponse.json({ message: "普通管理员不能修改用户角色" }, { status: 403 });
   }
+  const nextDepartmentIds = parsed.data.departmentIds ? [...new Set(parsed.data.departmentIds)] : undefined;
   if (
     info.actor!.role !== "super_admin"
-    && parsed.data.departmentId
-    && !info.allowed!.has(parsed.data.departmentId)
+    && nextDepartmentIds?.some((departmentId) => !info.allowed!.has(departmentId))
   ) {
     return NextResponse.json({ message: "目标部门超出管理范围" }, { status: 403 });
   }
@@ -74,21 +80,29 @@ export async function PATCH(request: Request, routeContext: { params: Promise<{ 
     return NextResponse.json({ message: "系统至少需要保留一名超级管理员" }, { status: 400 });
   }
 
-  const targetDepartmentId = parsed.data.departmentId ?? info.target!.departmentId;
+  const primaryDepartmentId = nextDepartmentIds?.[0] ?? info.target!.departmentId;
   if (isDemoMode) {
     const target = demoStore.users.find((item) => item.id === id)!;
     if (parsed.data.name) target.name = parsed.data.name;
-    if (parsed.data.departmentId) {
-      const department = demoStore.departments.find((item) => item.id === parsed.data.departmentId);
-      if (!department) return NextResponse.json({ message: "部门不存在" }, { status: 400 });
-      target.departmentId = department.id;
-      target.departmentName = department.name;
-      demoStore.projects.forEach((project) => {
-        if (project.ownerId === target.id) {
-          project.departmentId = department.id;
-          project.departmentName = department.name;
-        }
-      });
+    if (nextDepartmentIds) {
+      const departments = nextDepartmentIds.map((departmentId) =>
+        demoStore.departments.find((item) => item.id === departmentId),
+      );
+      if (departments.some((department) => !department)) {
+        return NextResponse.json({ message: "部门不存在" }, { status: 400 });
+      }
+      target.departmentId = departments[0]!.id;
+      target.departmentName = departments[0]!.name;
+      target.departmentIds = departments.map((department) => department!.id);
+      target.departmentNames = departments.map((department) => department!.name);
+      if (departments[0]!.id !== info.target!.departmentId) {
+        demoStore.projects.forEach((project) => {
+          if (project.ownerId === target.id) {
+            project.departmentId = departments[0]!.id;
+            project.departmentName = departments[0]!.name;
+          }
+        });
+      }
     }
     if (parsed.data.role) target.role = parsed.data.role;
     if (parsed.data.status) target.status = parsed.data.status;
@@ -98,8 +112,14 @@ export async function PATCH(request: Request, routeContext: { params: Promise<{ 
     return NextResponse.json({ ok: true });
   }
 
-  if (parsed.data.departmentId && !(await query("select 1 from departments where id = $1", [parsed.data.departmentId])).rows[0]) {
-    return NextResponse.json({ message: "部门不存在" }, { status: 400 });
+  if (nextDepartmentIds) {
+    const found = await query<{ id: string }>(
+      "select id from departments where id = any($1::uuid[])",
+      [nextDepartmentIds],
+    );
+    if (found.rows.length !== nextDepartmentIds.length) {
+      return NextResponse.json({ message: "部门不存在" }, { status: 400 });
+    }
   }
   await withTransaction(async (client) => {
     const values: unknown[] = [];
@@ -107,10 +127,6 @@ export async function PATCH(request: Request, routeContext: { params: Promise<{ 
     if (parsed.data.name) {
       values.push(parsed.data.name);
       assignments.push(`name = $${values.length}`);
-    }
-    if (parsed.data.departmentId) {
-      values.push(parsed.data.departmentId);
-      assignments.push(`department_id = $${values.length}`);
     }
     if (parsed.data.role) {
       values.push(parsed.data.role);
@@ -126,25 +142,35 @@ export async function PATCH(request: Request, routeContext: { params: Promise<{ 
     }
     values.push(id);
     await client.query(`update users set ${assignments.join(", ")} where id = $${values.length}`, values);
-    if (parsed.data.departmentId) {
+    if (nextDepartmentIds) {
+      await client.query("delete from user_departments where user_id = $1", [id]);
       await client.query(
-        "update projects set department_id = $1 where owner_id = $2",
-        [parsed.data.departmentId, id],
+        `insert into user_departments (user_id, department_id, is_primary)
+         select $1, d.id, row_number = 1
+           from unnest($2::uuid[]) with ordinality as t(id, row_number)
+           join departments d on d.id = t.id`,
+        [id, nextDepartmentIds],
       );
+      if (nextDepartmentIds[0] !== info.target!.departmentId) {
+        await client.query(
+          "update projects set department_id = $1 where owner_id = $2",
+          [nextDepartmentIds[0], id],
+        );
+      }
     }
     if (parsed.data.role === "admin") {
       await client.query("delete from admin_department_scopes where admin_id = $1", [id]);
       await client.query(
         "insert into admin_department_scopes (admin_id, department_id) values ($1, $2)",
-        [id, targetDepartmentId],
+        [id, primaryDepartmentId],
       );
     } else if (parsed.data.role) {
       await client.query("delete from admin_department_scopes where admin_id = $1", [id]);
-    } else if (parsed.data.departmentId && info.target!.role === "admin") {
+    } else if (nextDepartmentIds && info.target!.role === "admin") {
       await client.query("delete from admin_department_scopes where admin_id = $1", [id]);
       await client.query(
         "insert into admin_department_scopes (admin_id, department_id) values ($1, $2)",
-        [id, targetDepartmentId],
+        [id, primaryDepartmentId],
       );
     }
   });

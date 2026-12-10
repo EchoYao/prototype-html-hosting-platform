@@ -5,6 +5,7 @@ import { demoStore } from "@/lib/demo-store";
 import { isDemoMode } from "@/lib/env";
 import { SESSION_COOKIE, verifySessionToken } from "@/lib/session";
 import type { UserProfile } from "@/lib/types";
+import { userDepartmentFields } from "@/lib/user-departments";
 import { DEFAULT_USER_STORAGE_QUOTA_BYTES } from "@/lib/storage-quota";
 
 export const DEMO_SESSION_COOKIE = "prototype_demo_session";
@@ -14,8 +15,7 @@ function mapProfile(row: Record<string, unknown>): UserProfile {
     id: String(row.id),
     account: String(row.account),
     name: String(row.name),
-    departmentId: String(row.department_id),
-    departmentName: String(row.department_name ?? "未分配部门"),
+    ...userDepartmentFields(row.departments as { id: string; name: string }[] | null),
     role: row.role as UserProfile["role"],
     status: row.status as UserProfile["status"],
     mustChangePassword: Boolean(row.must_change_password),
@@ -41,11 +41,16 @@ export async function getCurrentUser(options: { allowMustChangePassword?: boolea
   if (!session) return null;
 
   const result = await query(
-    `select u.id, u.account, u.name, u.department_id, d.name as department_name,
-            u.role, u.status, u.must_change_password, u.temp_password_expires_at,
-            u.storage_quota_bytes, u.created_at
+    `select u.id, u.account, u.name, u.role, u.status,
+            u.must_change_password, u.temp_password_expires_at,
+            u.storage_quota_bytes, u.created_at,
+            coalesce((
+              select json_agg(json_build_object('id', d.id, 'name', d.name) order by ud.is_primary desc, d.sort_order, d.name)
+                from user_departments ud
+                join departments d on d.id = ud.department_id
+               where ud.user_id = u.id
+            ), '[]'::json) as departments
        from users u
-       join departments d on d.id = u.department_id
       where u.id = $1 and u.session_version = $2 and u.status = 'active'`,
     [session.userId, session.sessionVersion],
   );

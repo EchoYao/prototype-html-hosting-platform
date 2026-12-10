@@ -11,6 +11,6 @@ export default async function OrganizationPage() {
     getAllowedDepartmentIds(actor),
   ]);
   const departments = allDepartments.filter((item) => allowed.has(item.id));
-  const users = allUsers.filter((item) => allowed.has(item.departmentId));
+  const users = allUsers.filter((item) => (item.departmentIds?.length ? item.departmentIds : [item.departmentId]).some((id) => allowed.has(id)));
   return <OrganizationManager initialDepartments={departments} initialUsers={users} actor={actor} />;
 }

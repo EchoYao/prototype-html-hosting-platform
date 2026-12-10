@@ -1,4 +1,5 @@
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync, realpathSync } from "node:fs";
+import os from "node:os";
 import { readFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import path from "node:path";
@@ -78,6 +79,40 @@ async function waitForPrototypeReady(page: Awaited<ReturnType<Awaited<ReturnType
   }, { timeout: 15_000 });
 }
 
+/**
+ * snap 版 chromium 是一个转发到 /usr/bin/snap 的符号链接，在容器里启动会因 DBus
+ * 报 "cannot create transient scope" 而失败，这里直接跳过，避免误选。
+ */
+function isSnapWrapper(candidate: string) {
+  try {
+    return path.basename(realpathSync(candidate)) === "snap";
+  } catch {
+    return false;
+  }
+}
+
+/** 兼容 Playwright 安装的 Chromium（部署机器上常常只有它）。 */
+function findPlaywrightChromium() {
+  const roots = [
+    process.env.PLAYWRIGHT_BROWSERS_PATH,
+    path.join(os.homedir(), ".cache", "ms-playwright"),
+  ].filter((item): item is string => Boolean(item));
+  for (const root of roots) {
+    if (!existsSync(root)) continue;
+    const browsers = readdirSync(root)
+      .filter((name) => name.startsWith("chromium-") && !name.includes("headless"))
+      .sort()
+      .reverse();
+    for (const name of browsers) {
+      for (const suffix of ["chrome-linux64/chrome", "chrome-linux/chrome"]) {
+        const candidate = path.join(root, name, suffix);
+        if (existsSync(candidate)) return candidate;
+      }
+    }
+  }
+  return null;
+}
+
 function resolveChromiumExecutable() {
   const candidates = [
     env.chromiumExecutablePath,
@@ -87,8 +122,11 @@ function resolveChromiumExecutable() {
     process.platform === "win32"
       ? "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"
       : "/usr/bin/chromium-browser",
+    process.platform === "win32" ? null : "/usr/bin/google-chrome-stable",
+    process.platform === "win32" ? null : "/usr/bin/google-chrome",
+    findPlaywrightChromium(),
   ].filter((item): item is string => Boolean(item));
-  return candidates.find((item) => existsSync(item));
+  return candidates.find((item) => existsSync(item) && !isSnapWrapper(item));
 }
 
 async function performCapture(projectId: string, htmlPath: string, ownerId: string) {
@@ -188,6 +226,7 @@ async function performDemoCapture(
   const executablePath = resolveChromiumExecutable();
   if (!executablePath) throw new Error("未找到 Chromium/Chrome 可执行文件");
 
+  if (!env.demoUrl) return;
   const targetUrl = new URL(urlUnderBase(env.demoUrl, `/project/${publicCode}/`));
   let browser: Awaited<ReturnType<typeof puppeteer.launch>> | null = null;
   try {

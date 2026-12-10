@@ -90,11 +90,11 @@ export async function DELETE(request: Request, context: { params: Promise<{ id: 
   const { id } = await context.params;
   const hasReferences = isDemoMode
     ? demoStore.departments.some((item) => item.parentId === id)
-      || demoStore.users.some((item) => item.departmentId === id)
+      || demoStore.users.some((item) => (item.departmentIds?.length ? item.departmentIds : [item.departmentId]).includes(id))
       || demoStore.projects.some((item) => item.departmentId === id)
     : Boolean((await query(
       `select exists(select 1 from departments where parent_id = $1)
-             or exists(select 1 from users where department_id = $1)
+             or exists(select 1 from user_departments where department_id = $1)
              or exists(select 1 from projects where department_id = $1) as used`,
         [id],
       )).rows[0]?.used);

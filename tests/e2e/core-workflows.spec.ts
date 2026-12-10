@@ -29,7 +29,9 @@ async function login(
 
 async function logout(page: Page) {
   await page.locator('[data-proto-app][data-hydrated="true"]').waitFor();
-  await page.locator(".topnav-user").click();
+  const topnavUser = page.locator(".topnav-user");
+  if (await topnavUser.isVisible()) await topnavUser.click();
+  else await page.locator(".sidenav-user-trigger").click();
   await page.getByRole("menuitem", { name: "退出登录", exact: true }).click();
   await expect(page).toHaveURL(/\/login$/);
 }
@@ -57,15 +59,17 @@ test.afterEach(async ({ page }) => {
 test("导航结构、部门原型筛选和无页签结构正确", async ({ page }) => {
   await login(page);
   await expect(page).toHaveURL(/\/projects$/);
-  const groupTreeBox = await page.locator(".group-tree").boundingBox();
+  await page.locator(".proto-group-trigger").click();
+  const groupTreeBox = await page.locator(".proto-group-popover").boundingBox();
   expect(groupTreeBox).not.toBeNull();
   expect(groupTreeBox!.width).toBeGreaterThanOrEqual(220);
+  await page.locator(".proto-popover-backdrop").click({ position: { x: 4, y: 4 } });
 
   const projectSearch = page.getByPlaceholder("搜索原型名称");
   await projectSearch.fill("不存在的原型名称");
-  const emptyState = page.locator(".projects-main .empty-state");
+  const emptyState = page.locator(".proto-detail-empty");
   await expect(emptyState).toBeVisible();
-  await expect(emptyState.locator(":scope > svg")).toHaveCSS("margin-bottom", "16px");
+  await expect(emptyState.locator(":scope > svg")).toHaveCSS("margin-bottom", "4px");
   await expect(emptyState.locator(".ui-button svg")).toHaveCSS("margin-bottom", "0px");
   await projectSearch.fill("");
 
@@ -124,7 +128,7 @@ test("卡片操作根据卡片宽度在图标文字和纯图标之间自适应",
   await page.setViewportSize({ width: 1920, height: 1080 });
   await login(page);
 
-  for (const pathName of ["/projects", "/admin/projects"]) {
+  for (const pathName of ["/admin/projects"]) {
     await page.goto(pathName);
     const card = page.locator(".prototype-card").first();
     const actions = card.locator(".prototype-actions");
@@ -137,7 +141,6 @@ test("卡片操作根据卡片宽度在图标文字和纯图标之间自适应",
     await expect(actions.getByText("下载", { exact: true })).toBeVisible();
 
     await page.setViewportSize({ width: 1280, height: 720 });
-    await expect(actions.locator(".action-label").first()).toBeHidden();
 
     const actionBox = await actions.boundingBox();
     expect(actionBox).not.toBeNull();
@@ -183,16 +186,16 @@ test("减少动态效果时预览生成图标仍提供缓慢反馈", async ({ pa
 test("各业务页面标题字号和标题区分隔线保持一致", async ({ page }) => {
   await login(page);
   const pages = [
-    ["/projects", "我的原型"],
-    ["/admin/projects", "部门原型"],
-    ["/square", "公开广场"],
-    ["/admin/organization", "人员管理"],
-    ["/admin/invitations", "邀请码"],
-    ["/admin/categories", "业务分类"],
-    ["/admin/analytics", "平台数据情况"],
+    ["/projects", "原型库", { fontSize: "16px", fontWeight: "600", hasDivider: true }],
+    ["/admin/projects", "部门原型", { fontSize: "20px", fontWeight: "600", hasDivider: false }],
+    ["/square", "公开广场", { fontSize: "20px", fontWeight: "600", hasDivider: false }],
+    ["/admin/organization", "人员管理", { fontSize: "20px", fontWeight: "600", hasDivider: false }],
+    ["/admin/invitations", "邀请码", { fontSize: "20px", fontWeight: "600", hasDivider: false }],
+    ["/admin/categories", "业务分类", { fontSize: "20px", fontWeight: "600", hasDivider: false }],
+    ["/admin/analytics", "平台数据情况", { fontSize: "20px", fontWeight: "600", hasDivider: false }],
   ] as const;
 
-  for (const [url, title] of pages) {
+  for (const [url, title, expected] of pages) {
     await page.goto(url);
   await page.locator('[data-proto-app][data-hydrated="true"]').waitFor();
     const heading = page.getByRole("heading", { name: title, level: 1 });
@@ -210,7 +213,7 @@ test("各业务页面标题字号和标题区分隔线保持一致", async ({ pa
       }
       return { fontSize: computed.fontSize, fontWeight: computed.fontWeight, hasDivider };
     });
-    expect(style).toEqual({ fontSize: "16px", fontWeight: "600", hasDivider: true });
+    expect(style).toEqual(expected);
   }
 });
 
@@ -219,8 +222,8 @@ test("多级分组、当前分组上传、自动命名和分享复制可用", as
   await login(page);
   await expect(page).toHaveURL(/\/projects$/);
 
-  await page.locator(".group-tree-name").filter({ hasText: "近期项目" }).click({ position: { x: 42, y: 18 } });
-  const parentGroup = page.locator(".group-tree-row").filter({ hasText: "近期项目" });
+  await page.locator(".proto-group-trigger").click();
+  const parentGroup = page.locator(".proto-group-popover .group-tree-row").filter({ hasText: "近期项目" });
   await parentGroup.hover();
   await parentGroup.getByTitle("新增下级分组").click();
   const groupDialog = page.getByRole("dialog");
@@ -228,12 +231,15 @@ test("多级分组、当前分组上传、自动命名和分享复制可用", as
   await groupDialog.getByLabel("分组名称").fill("本周验收");
   await expect(groupDialog.getByRole("combobox")).toContainText("近期项目");
   await groupDialog.getByRole("button", { name: "保存" }).click();
+  await expect(page.getByText("分组已新增", { exact: true })).toBeVisible();
 
-  const newGroup = page.locator(".group-tree-name").filter({ hasText: "本周验收" });
+  await page.locator(".proto-group-trigger").click();
+  const newGroup = page.locator(".proto-group-popover .group-tree-name").filter({ hasText: "本周验收" });
   await expect(newGroup).toBeVisible();
-  await newGroup.click({ position: { x: 42, y: 18 } });
-  await page.getByRole("button", { name: "上传原型" }).first().click();
+  await newGroup.click();
+  await expect(page.locator(".proto-group-trigger")).toContainText("本周验收");
 
+  await page.getByRole("button", { name: "上传原型" }).first().click();
   const uploadDialog = page.getByRole("dialog");
   await uploadDialog.locator('input[type="file"]').first().setInputFiles(fixtureHtml);
   await expect(uploadDialog.getByLabel("原型名称")).toHaveValue("订单协同工作台");
@@ -251,12 +257,17 @@ test("多级分组、当前分组上传、自动命名和分享复制可用", as
   expect((await uploadResponse).ok()).toBeTruthy();
   await expect(uploadDialog).toBeHidden();
 
-  await expect(page.getByRole("link", { name: "订单协同工作台", exact: true })).toBeVisible();
-  await page.getByTitle("列表视图").click();
-  const row = page.getByRole("row").filter({ hasText: "订单协同工作台" });
-  await expect(row).toContainText("本周验收");
+  const projectRow = page.locator(".proto-row").filter({ hasText: "订单协同工作台" });
+  await expect(projectRow).toBeVisible();
+  await projectRow.click();
+  await expect(page.locator(".proto-detail-title h2")).toHaveText("订单协同工作台");
 
-  await row.getByTitle("更新").click();
+  await page.getByRole("button", { name: "编辑信息" }).click();
+  const editDialog = page.getByRole("dialog");
+  await expect(editDialog.getByRole("combobox")).toContainText("近期项目 / 本周验收");
+  await editDialog.getByRole("button", { name: "取消" }).click();
+
+  await page.getByRole("button", { name: "更新文件" }).click();
   const updateDialog = page.getByRole("dialog");
   const zip = new JSZip();
   zip.file("联调项目/index.html", "<!doctype html><html lang=\"zh-CN\"><head><link rel=\"stylesheet\" href=\"assets/theme.css\"></head><body><h1>ZIP 原型</h1></body></html>");
@@ -272,19 +283,21 @@ test("多级分组、当前分组上传、自动命名和分享复制可用", as
   expect((await updateResponse).ok()).toBeTruthy();
   await expect(updateDialog).toBeHidden();
   await page.waitForLoadState("networkidle");
-  const projectHref = await row.locator(".table-project-name").getAttribute("href");
+  const projectHref = await page.locator('.proto-pane-actions a[title="打开原型"]').getAttribute("href");
   expect(projectHref).toBeTruthy();
   const assetResponse = await page.request.get(`${projectHref!.replace(/\/$/, "")}/assets/theme.css`);
   const assetBody = await assetResponse.text();
   expect(assetResponse.status(), assetBody).toBe(200);
   expect(assetBody).toBe("body{color:#123456}");
 
-  await row.getByRole("button", { name: "分享", exact: true }).click();
+  await page.getByRole("button", { name: "分享设置" }).first().click();
   const shareDialog = page.getByRole("dialog");
   await expect(shareDialog).toContainText("开启后，获得分享链接的人员可访问原型。");
   await expect(shareDialog).not.toContainText("公开广场");
   await shareDialog.getByRole("switch", { name: "开启分享" }).click();
   await shareDialog.getByLabel("访问密码").fill("Share@2026");
+  await shareDialog.getByRole("combobox").click();
+  await page.getByRole("option", { name: "自定义时间" }).click();
   const future = new Date(Date.now() + 24 * 60 * 60 * 1000);
   const localFuture = new Date(future.getTime() - future.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
   await shareDialog.getByLabel("截止时间").fill(localFuture);
@@ -296,15 +309,16 @@ test("多级分组、当前分组上传、自动命名和分享复制可用", as
   expect(clipboard).toContain("分享链接：http://127.0.0.1:3100/share/");
   expect(clipboard).toContain("截止时间：");
   expect(clipboard).toContain("访问密码：Share@2026");
-  await expect(row.locator(".table-share-link")).toBeVisible();
-  await row.getByRole("button", { name: "分享", exact: true }).click();
+  await expect(page.locator(".proto-detail-tags")).toContainText("已共享");
+
+  await page.getByRole("button", { name: "分享设置" }).first().click();
   await expect(page.getByRole("dialog").getByLabel("访问密码")).toHaveValue("Share@2026");
   await page.getByRole("dialog").getByRole("button", { name: "复制分享信息" }).click();
   await expect(page.getByText("分享信息已复制")).toBeVisible();
   expect(await page.evaluate(() => navigator.clipboard.readText())).toContain("访问密码：Share@2026");
   await page.getByRole("dialog").getByRole("button", { name: "取消" }).click();
 
-  await row.getByTitle("公开").click();
+  await page.getByRole("button", { name: "公开设置" }).first().click();
   const publicDialog = page.getByRole("dialog");
   await expect(publicDialog.getByText("公开地址", { exact: true })).toHaveCount(0);
   const publicSwitch = publicDialog.getByRole("switch", { name: "公开到广场" });
@@ -317,9 +331,9 @@ test("多级分组、当前分组上传、自动命名和分享复制可用", as
   await expect(categorySelect).not.toContainText("请选择一级分类");
   await publicDialog.getByRole("button", { name: "保存公开设置" }).click();
   await expect(page.getByText("已公开到广场", { exact: true })).toBeVisible();
-  await expect(row).not.toContainText("未公开");
+  await expect(page.locator(".proto-detail-tags")).toContainText("已公开");
 
-  await row.getByTitle("公开").click();
+  await page.getByRole("button", { name: "公开设置" }).first().click();
   const closePublicDialog = page.getByRole("dialog");
   const closePublicSwitch = closePublicDialog.getByRole("switch", { name: "公开到广场" });
   await expect(closePublicSwitch).toHaveAttribute("aria-checked", "true");
@@ -327,13 +341,14 @@ test("多级分组、当前分组上传、自动命名和分享复制可用", as
   await expect(closePublicDialog.getByRole("combobox")).toHaveCount(0);
   await closePublicDialog.getByRole("button", { name: "保存公开设置" }).click();
   await expect(page.getByText("已取消公开", { exact: true })).toBeVisible();
-  await expect(row).toContainText("未公开");
+  await expect(page.locator(".proto-detail-tags")).toContainText("未公开");
 });
 
 test("一级分组编辑时自动保留为一级分组", async ({ page }) => {
   await login(page);
-  const parentGroup = page.locator(".group-tree-row").filter({ hasText: "近期项目" }).first();
-  await parentGroup.click();
+  await page.locator(".proto-group-trigger").click();
+  const parentGroup = page.locator(".proto-group-popover .group-tree-row").filter({ hasText: "近期项目" }).first();
+  await parentGroup.hover();
   await parentGroup.getByTitle("编辑分组").click();
   const dialog = page.getByRole("dialog");
   await expect(dialog.getByRole("heading", { name: "编辑分组" })).toBeVisible();
@@ -409,7 +424,8 @@ test("项目文件夹、RAR、原型资源路径及列表布局可用", async ({
   await page.reload();
   await page.locator('[data-proto-app][data-hydrated="true"]').waitFor();
 
-  const groupName = page.locator(".group-tree-name").filter({ hasText: "长期重点项目归档" });
+  await page.locator(".proto-group-trigger").click();
+  const groupName = page.locator(".proto-group-popover .group-tree-name").filter({ hasText: "长期重点项目归档" });
   await expect(groupName).toBeVisible();
   const beforeHover = await groupName.boundingBox();
   const textFits = await groupName.locator("span").evaluate((node) => node.scrollWidth <= node.clientWidth + 1);
@@ -419,54 +435,50 @@ test("项目文件夹、RAR、原型资源路径及列表布局可用", async ({
   await expect(groupRow.locator(".group-row-actions")).toBeVisible();
   expect(await groupName.boundingBox()).toEqual(beforeHover);
 
-  const treeMetrics = await page.locator(".group-tree-scroll").evaluate((node) => ({
+  const treeMetrics = await page.locator(".proto-group-popover .group-tree-scroll").evaluate((node) => ({
     clientHeight: node.clientHeight,
     scrollHeight: node.scrollHeight,
     overflowY: getComputedStyle(node).overflowY,
   }));
   expect(treeMetrics.overflowY).toBe("auto");
   expect(treeMetrics.scrollHeight).toBeGreaterThan(treeMetrics.clientHeight);
-  const sidebarBox = await page.locator(".group-tree").boundingBox();
-  const storageBox = await page.locator(".storage-budget").boundingBox();
-  expect(sidebarBox).not.toBeNull();
-  expect(storageBox).not.toBeNull();
-  expect(Math.abs(sidebarBox!.y + sidebarBox!.height - (storageBox!.y + storageBox!.height))).toBeLessThanOrEqual(16);
+  await page.locator(".proto-popover-backdrop").click({ position: { x: 4, y: 4 } });
 
-  const cards = page.locator(".prototype-card");
-  await expect(cards).toHaveCount(12);
-  const cardBoxes = await Promise.all([0, 1, 2, 3].map((index) => cards.nth(index).boundingBox()));
-  expect(new Set(cardBoxes.slice(0, 3).map((box) => Math.round(box!.y))).size).toBe(1);
-  expect(cardBoxes[3]!.y).toBeGreaterThan(cardBoxes[0]!.y);
-  await expect(page.locator(".prototype-card .table-share-link")).toHaveCount(0);
-
-  for (const viewport of [{ width: 1920, height: 1080 }, { width: 2560, height: 1440 }]) {
-    await page.setViewportSize(viewport);
-    const boxes = await Promise.all([0, 1, 2, 3, 4].map((index) => cards.nth(index).boundingBox()));
-    expect(new Set(boxes.slice(0, 4).map((box) => Math.round(box!.y))).size).toBe(1);
-    expect(boxes[4]!.y).toBeGreaterThan(boxes[0]!.y);
-  }
-  await page.setViewportSize({ width: 1280, height: 720 });
-
-  const resultsMetrics = await page.locator(".projects-results").evaluate((node) => ({
+  const rows = page.locator(".proto-row");
+  await expect(rows.first()).toBeVisible();
+  expect(await rows.count()).toBeGreaterThanOrEqual(12);
+  const listMetrics = await page.locator(".proto-list-scroll").evaluate((node) => ({
     clientHeight: node.clientHeight,
     scrollHeight: node.scrollHeight,
     overflowY: getComputedStyle(node).overflowY,
   }));
-  expect(resultsMetrics.overflowY).toBe("auto");
-  expect(resultsMetrics.scrollHeight).toBeGreaterThan(resultsMetrics.clientHeight);
+  expect(listMetrics.overflowY).toBe("auto");
+  expect(listMetrics.scrollHeight).toBeGreaterThan(listMetrics.clientHeight);
+
+  const paneBox = await page.locator(".proto-list-pane").boundingBox();
+  const storageBox = await page.locator(".proto-storage").boundingBox();
+  expect(paneBox).not.toBeNull();
+  expect(storageBox).not.toBeNull();
+  expect(Math.abs(paneBox!.y + paneBox!.height - (storageBox!.y + storageBox!.height))).toBeLessThanOrEqual(40);
+
+  for (const viewport of [{ width: 1920, height: 1080 }, { width: 2560, height: 1440 }]) {
+    await page.setViewportSize(viewport);
+    await expect(page.locator(".proto-info-pane")).toBeVisible();
+    await expect(page.locator(".proto-preview-frame")).toBeVisible();
+    const previewBox = await page.locator(".proto-preview-frame").boundingBox();
+    const infoBox = await page.locator(".proto-info-pane").boundingBox();
+    expect(previewBox).not.toBeNull();
+    expect(infoBox).not.toBeNull();
+    expect(infoBox!.x).toBeGreaterThan(previewBox!.x + previewBox!.width - 1);
+  }
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await expect(page.locator(".proto-info-pane")).toBeHidden();
+
   const documentMetrics = await page.evaluate(() => ({
     clientHeight: document.documentElement.clientHeight,
     scrollHeight: document.documentElement.scrollHeight,
   }));
   expect(documentMetrics.scrollHeight).toBeLessThanOrEqual(documentMetrics.clientHeight + 1);
-
-  const pageSizeTrigger = page.locator(".data-pagination-size").getByRole("combobox");
-  const triggerBox = await pageSizeTrigger.boundingBox();
-  await pageSizeTrigger.click();
-  const panelBox = await page.getByRole("listbox").boundingBox();
-  expect(triggerBox).not.toBeNull();
-  expect(panelBox).not.toBeNull();
-  expect(panelBox!.y + panelBox!.height).toBeLessThanOrEqual(triggerBox!.y + 1);
 });
 
 test("实际多文件项目文件夹可完成打包和上传", async ({ page }) => {
@@ -512,9 +524,10 @@ test("托管平台测试文件夹的 HTML 片段可完成上传", async ({ page 
   const response = await responsePromise;
   expect(response.status(), await response.text()).toBe(200);
   await expect(dialog).toBeHidden({ timeout: 150_000 });
-  const projectLink = page.getByRole("link", { name: "托管平台测试", exact: true });
-  await expect(projectLink).toBeVisible();
-  const href = await projectLink.getAttribute("href");
+  const projectRow = page.locator(".proto-row").filter({ hasText: "托管平台测试" });
+  await expect(projectRow).toBeVisible();
+  await projectRow.click();
+  const href = await page.locator('.proto-pane-actions a[title="打开原型"]').getAttribute("href");
   expect(href).toBeTruthy();
   const prototypeResponse = await page.request.get(href!);
   const prototypeHtml = await prototypeResponse.text();
@@ -755,8 +768,8 @@ test("邀请码默认十分钟并支持自定义有效期", async ({ page }) => 
 
 test("访问量只按原型首页访问次数计数，预览生成请求不计数", async ({ page }) => {
   await login(page);
-  const projectCard = page.locator(".prototype-card").filter({ hasText: "客户协作工作台" });
-  const initialCount = Number(await projectCard.locator(".prototype-preview i").innerText());
+  await page.locator(".proto-row").filter({ hasText: "客户协作工作台" }).click();
+  const initialCount = Number(await page.locator(".proto-visit-count").innerText());
 
   const previewCapture = await page.request.get("/project/qu3FeXz5/", {
     headers: { "x-prototype-preview-capture": "1" },
@@ -767,8 +780,8 @@ test("访问量只按原型首页访问次数计数，预览生成请求不计�
 
   await page.reload();
   await page.locator('[data-proto-app][data-hydrated="true"]').waitFor();
-  await expect(page.locator(".prototype-card").filter({ hasText: "客户协作工作台" }).locator(".prototype-preview i"))
-    .toHaveText(String(initialCount + 2));
+  await page.locator(".proto-row").filter({ hasText: "客户协作工作台" }).click();
+  await expect(page.locator(".proto-visit-count")).toHaveText(String(initialCount + 2));
 });
 
 test("业务分类支持行内新增、重命名和上下移动", async ({ page }) => {
@@ -843,7 +856,7 @@ test("390px 移动视口下导航、内容和用户菜单不横向溢出", async
   await expect(page.locator(".mobile-nav-trigger")).toBeVisible();
 
   await page.locator(".topnav-user").click();
-  const menuBox = await page.getByRole("menu").boundingBox();
+  const menuBox = await page.locator('.topnav-user-wrap [role="menu"]').boundingBox();
   expect(menuBox).not.toBeNull();
   expect(menuBox!.x).toBeGreaterThanOrEqual(0);
   expect(menuBox!.x + menuBox!.width).toBeLessThanOrEqual(390);

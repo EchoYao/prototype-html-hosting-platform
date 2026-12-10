@@ -20,7 +20,7 @@ const nextConfig: NextConfig = {
   outputFileTracingIncludes: {
     "/*": ["./node_modules/node-unrar-js/esm/js/unrar.wasm"],
   },
-  allowedDevOrigins: ["192.168.2.208"],
+  allowedDevOrigins: ["192.168.2.208", "127.0.0.1", "localhost"],
 };
 
 export default nextConfig;

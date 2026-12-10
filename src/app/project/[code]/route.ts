@@ -11,7 +11,7 @@ export async function GET(
   context: { params: Promise<{ code: string }> },
 ) {
   const user = await getCurrentUser();
-  if (!user) return redirectToLogin(request.url);
+  if (!user) return redirectToLogin(request);
   const { code } = await context.params;
   const project = await getProjectByCode(code, "public");
   if (!project) {

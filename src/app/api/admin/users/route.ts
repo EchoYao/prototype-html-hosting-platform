@@ -18,7 +18,7 @@ import { DEFAULT_USER_STORAGE_QUOTA_BYTES } from "@/lib/storage-quota";
 const schema = z.object({
   account: z.string().trim().regex(/^[a-zA-Z][a-zA-Z0-9_.-]{2,39}$/),
   name: z.string().trim().min(1).max(40),
-  departmentId: z.string().min(1),
+  departmentIds: z.array(z.string().min(1)).min(1, "请至少选择一个部门").max(20),
   role: z.enum(["user", "admin", "super_admin"]),
   status: z.enum(["active", "disabled"]),
   storageQuotaBytes: z.number().int().min(5 * 1024 * 1024).max(1024 * 1024 * 1024 * 1024)
@@ -43,15 +43,16 @@ export async function POST(request: Request) {
   }
 
   const allowedDepartments = await getAllowedDepartmentIds(actor);
-  if (!allowedDepartments.has(parsed.data.departmentId)) {
+  const departmentIds = [...new Set(parsed.data.departmentIds)];
+  if (departmentIds.some((departmentId) => !allowedDepartments.has(departmentId))) {
     return NextResponse.json({ message: "目标部门超出管理范围" }, { status: 403 });
   }
 
   const account = parsed.data.account.toLowerCase();
-  const department = isDemoMode
-    ? demoStore.departments.find((item) => item.id === parsed.data.departmentId)
-    : null;
-  if (isDemoMode && !department) {
+  const departments = isDemoMode
+    ? departmentIds.map((departmentId) => demoStore.departments.find((item) => item.id === departmentId))
+    : [];
+  if (isDemoMode && departments.some((department) => !department)) {
     return NextResponse.json({ message: "部门不存在" }, { status: 400 });
   }
 
@@ -70,8 +71,10 @@ export async function POST(request: Request) {
         id,
         account,
         name: parsed.data.name,
-        departmentId: parsed.data.departmentId,
-        departmentName: department!.name,
+        departmentId: departments[0]!.id,
+        departmentName: departments[0]!.name,
+        departmentIds,
+        departmentNames: departments.map((department) => department!.name),
         role: parsed.data.role,
         status: parsed.data.status,
         mustChangePassword: true,
@@ -88,8 +91,6 @@ export async function POST(request: Request) {
           id: string;
           account: string;
           name: string;
-          department_id: string;
-          department_name: string;
           role: UserProfile["role"];
           status: UserProfile["status"];
           must_change_password: boolean;
@@ -98,22 +99,16 @@ export async function POST(request: Request) {
           created_at: string;
         }>(
           `insert into users (
-             id, account, password_hash, name, department_id, role, status,
+             id, account, password_hash, name, role, status,
              must_change_password, temp_password_expires_at, storage_quota_bytes
-           )
-           select $1, $2, $3, $4, d.id, $6, $7, true, $8, $9
-             from departments d
-            where d.id = $5
-           returning id, account::text, name, department_id,
-             (select name from departments where id = department_id) as department_name,
-             role, status, must_change_password, temp_password_expires_at,
-             storage_quota_bytes::text, created_at`,
+           ) values ($1, $2, $3, $4, $5, $6, true, $7, $8)
+           returning id, account::text, name, role, status, must_change_password,
+             temp_password_expires_at, storage_quota_bytes::text, created_at`,
           [
             id,
             account,
             await hash(tempPassword, 10),
             parsed.data.name,
-            parsed.data.departmentId,
             parsed.data.role,
             parsed.data.status,
             expiresAt,
@@ -121,19 +116,33 @@ export async function POST(request: Request) {
           ],
         );
         const row = result.rows[0];
-        if (!row) throw new Error("DEPARTMENT_NOT_FOUND");
+        if (!row) throw new Error("USER_INSERT_FAILED");
+        const memberships = await client.query<{ id: string; name: string }>(
+          `insert into user_departments (user_id, department_id, is_primary)
+           select $1, d.id, row_number = 1
+             from unnest($2::uuid[]) with ordinality as t(id, row_number)
+             join departments d on d.id = t.id
+           returning department_id as id, (select name from departments where id = department_id) as name`,
+          [id, departmentIds],
+        );
+        if (memberships.rows.length !== departmentIds.length) throw new Error("DEPARTMENT_NOT_FOUND");
+        const ordered = departmentIds.map((departmentId) =>
+          memberships.rows.find((item) => item.id === departmentId)!,
+        );
         if (parsed.data.role === "admin") {
           await client.query(
             "insert into admin_department_scopes (admin_id, department_id) values ($1, $2)",
-            [id, parsed.data.departmentId],
+            [id, departmentIds[0]],
           );
         }
         return {
           id: String(row.id),
           account: String(row.account),
           name: String(row.name),
-          departmentId: String(row.department_id),
-          departmentName: String(row.department_name),
+          departmentId: ordered[0].id,
+          departmentName: ordered[0].name,
+          departmentIds: ordered.map((item) => item.id),
+          departmentNames: ordered.map((item) => item.name),
           role: row.role,
           status: row.status,
           mustChangePassword: Boolean(row.must_change_password),

@@ -20,12 +20,13 @@ function descendants(departments: Department[], roots: string[]) {
 }
 
 export async function getAllowedDepartmentIds(user: UserProfile) {
-  if (user.role === "user") return new Set([user.departmentId]);
+  const ownDepartments = user.departmentIds?.length ? user.departmentIds : [user.departmentId].filter(Boolean);
+  if (user.role === "user") return new Set(ownDepartments);
   if (isDemoMode) {
     if (user.role === "super_admin") {
       return new Set(demoStore.departments.map((item) => item.id));
     }
-    return getDepartmentDescendantIds(user.departmentId);
+    return new Set(ownDepartments.flatMap((id) => [...getDepartmentDescendantIds(id)]));
   }
 
   const departments = await listDepartments();
@@ -36,6 +37,6 @@ export async function getAllowedDepartmentIds(user: UserProfile) {
     [user.id],
   );
   const roots = scopeRows.rows.map((item) => item.department_id);
-  if (roots.length === 0) roots.push(user.departmentId);
+  if (roots.length === 0) roots.push(...ownDepartments);
   return descendants(departments, roots);
 }

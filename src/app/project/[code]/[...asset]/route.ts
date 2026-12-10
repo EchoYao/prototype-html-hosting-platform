@@ -5,13 +5,14 @@ import { getProjectByCode } from "@/lib/data";
 import { getAllowedDepartmentIds } from "@/lib/department-scope";
 import { getProjectAsset } from "@/lib/project-content";
 import { prototypeAssetResponse, redirectToLogin } from "@/lib/viewer-response";
+import { withBasePath } from "@/lib/app-path";
 
 export async function GET(
   request: Request,
   context: { params: Promise<{ code: string; asset: string[] }> },
 ) {
   const user = await getCurrentUser();
-  if (!user) return redirectToLogin(request.url);
+  if (!user) return redirectToLogin(request);
   const { code, asset } = await context.params;
   const project = await getProjectByCode(code, "public");
   if (!project) return new NextResponse("资源不存在", { status: 404 });
@@ -24,7 +25,9 @@ export async function GET(
   if (!decision.allowed) return new NextResponse("无权访问", { status: 403 });
   try {
     const assetPath = asset.join("/");
-    return prototypeAssetResponse(await getProjectAsset(project, assetPath), assetPath);
+    return prototypeAssetResponse(await getProjectAsset(project, assetPath), assetPath, {
+      basePath: withBasePath(`/project/${encodeURIComponent(code)}/`),
+    });
   } catch {
     return new NextResponse("资源不存在", { status: 404 });
   }
