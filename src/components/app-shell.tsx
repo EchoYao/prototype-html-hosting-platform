@@ -2,16 +2,18 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
   BarChart3,
   ChevronDown,
+  ChevronsUpDown,
   FolderKanban,
   KeyRound,
   LayoutGrid,
   LogOut,
   Menu,
   PanelLeftClose,
+  PanelLeftOpen,
   PanelsTopLeft,
   Tags,
   UserRound,
@@ -74,14 +76,51 @@ function NavLink({
   );
 }
 
+const roleLabels: Record<UserProfile["role"], string> = {
+  super_admin: "超级管理员",
+  admin: "管理员",
+  user: "普通用户",
+};
+
 export function AppShell({ user, children }: { user: UserProfile; children: React.ReactNode }) {
   const pathname = usePathname();
   const [collapsed, setCollapsed] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
+  const [userMenuClosing, setUserMenuClosing] = useState(false);
   const hydrated = useSyncExternalStore(subscribeToHydration, () => true, () => false);
   const userMenuRef = useRef<HTMLDivElement>(null);
   const sidebarUserRef = useRef<HTMLDivElement>(null);
+  const userMenuOpenRef = useRef(false);
+  const userMenuTimer = useRef<number | null>(null);
+
+  useEffect(() => {
+    userMenuOpenRef.current = userMenuOpen;
+  }, [userMenuOpen]);
+
+  const closeUserMenu = useCallback(() => {
+    if (!userMenuOpenRef.current) return;
+    if (userMenuTimer.current) window.clearTimeout(userMenuTimer.current);
+    setUserMenuClosing(true);
+    userMenuTimer.current = window.setTimeout(() => {
+      setUserMenuOpen(false);
+      setUserMenuClosing(false);
+      userMenuTimer.current = null;
+    }, 260);
+  }, []);
+
+  function openUserMenu() {
+    if (userMenuTimer.current) {
+      window.clearTimeout(userMenuTimer.current);
+      userMenuTimer.current = null;
+    }
+    setUserMenuClosing(false);
+    setUserMenuOpen(true);
+  }
+
+  useEffect(() => () => {
+    if (userMenuTimer.current) window.clearTimeout(userMenuTimer.current);
+  }, []);
 
   const isAdmin = user.role !== "user";
   const isSuperAdmin = user.role === "super_admin";
@@ -91,22 +130,22 @@ export function AppShell({ user, children }: { user: UserProfile; children: Reac
     const onDocumentClick = (event: MouseEvent) => {
       const target = event.target as Node;
       if (!userMenuRef.current?.contains(target) && !sidebarUserRef.current?.contains(target)) {
-        setUserMenuOpen(false);
+        closeUserMenu();
       }
     };
     document.addEventListener("click", onDocumentClick);
     return () => document.removeEventListener("click", onDocumentClick);
-  }, []);
+  }, [closeUserMenu]);
 
   useEffect(() => {
     const onEscape = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
-      setUserMenuOpen(false);
+      closeUserMenu();
       setMobileNavOpen(false);
     };
     document.addEventListener("keydown", onEscape);
     return () => document.removeEventListener("keydown", onEscape);
-  }, []);
+  }, [closeUserMenu]);
 
   async function logout() {
     await fetch(withBasePath("/api/auth/logout"), { method: "POST" });
@@ -133,14 +172,17 @@ export function AppShell({ user, children }: { user: UserProfile; children: Reac
             <button
               className="sidenav-logo-button"
               type="button"
-              title="展开导航"
-              aria-label="展开导航"
+              aria-label="打开侧边栏"
               aria-controls="primary-sidenav"
               aria-expanded={false}
+              data-tooltip="打开侧边栏"
               onClick={() => setCollapsed(false)}
             >
               <span className="app-brand-mark">
                 <PanelsTopLeft size={20} strokeWidth={1.8} aria-hidden="true" />
+              </span>
+              <span className="sidenav-logo-expand" aria-hidden="true">
+                <PanelLeftOpen size={16} />
               </span>
             </button>
           ) : (
@@ -181,26 +223,27 @@ export function AppShell({ user, children }: { user: UserProfile; children: Reac
           <button
             className="sidenav-user-trigger"
             type="button"
-            aria-label={`${user.name}，${user.departmentName}`}
+            aria-label={`${user.name}，${roleLabels[user.role]}`}
             aria-haspopup="menu"
-            aria-expanded={userMenuOpen}
-            onClick={() => setUserMenuOpen((value) => !value)}
+            aria-expanded={userMenuOpen && !userMenuClosing}
+            onClick={() => (userMenuOpen && !userMenuClosing ? closeUserMenu() : openUserMenu())}
           >
             <span className="sidenav-avatar">{user.name.slice(0, 1)}</span>
             <span className="sidenav-user-meta">
               <b>{user.name}</b>
-              <small>{user.departmentName}</small>
+              <small>{roleLabels[user.role]}</small>
             </span>
-            <ChevronDown size={14} aria-hidden="true" />
+            <ChevronsUpDown size={14} aria-hidden="true" />
           </button>
           {userMenuOpen ? (
-            <div className="user-dropdown is-up" role="menu">
-              <Link href="/profile" role="menuitem" onClick={() => setUserMenuOpen(false)}>
+            <div className={`user-dropdown is-up${userMenuClosing ? " is-closing" : ""}`} role="menu">
+              <Link href="/profile" role="menuitem" onClick={closeUserMenu}>
                 <UserRound size={16} />个人资料
               </Link>
-              <Link href="/change-password" role="menuitem" onClick={() => setUserMenuOpen(false)}>
+              <Link href="/change-password" role="menuitem" onClick={closeUserMenu}>
                 <KeyRound size={16} />修改密码
               </Link>
+              <div className="user-dropdown-separator" role="separator" />
               <button className="danger" type="button" role="menuitem" onClick={logout}>
                 <LogOut size={16} />退出登录
               </button>

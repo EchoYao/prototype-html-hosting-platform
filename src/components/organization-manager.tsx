@@ -92,6 +92,12 @@ export function OrganizationManager({
   const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null);
   const isSuper = actor.role === "super_admin";
 
+  useEffect(() => {
+    if (selectedDepartment && !departments.some((item) => item.id === selectedDepartment)) {
+      setSelectedDepartment(departments[0]?.id ?? "");
+    }
+  }, [departments, selectedDepartment]);
+
   const visibleUsers = useMemo(() => {
     const keyword = search.trim().toLocaleLowerCase("zh-CN");
     const ids = selectedDepartment ? descendants(departments, selectedDepartment) : null;
