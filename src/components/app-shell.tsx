@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
   BarChart3,
@@ -19,9 +19,11 @@ import {
   UserRound,
   UsersRound,
 } from "lucide-react";
+import { AnimatedSelect } from "@/components/animated-select";
 import { Brand } from "@/components/brand";
+import { DepartmentScopeProvider, useDepartmentScope } from "@/components/department-scope";
 import { withBasePath } from "@/lib/app-path";
-import type { UserProfile } from "@/lib/types";
+import type { Department, UserProfile } from "@/lib/types";
 
 const routeTitles: Record<string, string> = {
   "/projects": "我的原型",
@@ -82,8 +84,32 @@ const roleLabels: Record<UserProfile["role"], string> = {
   user: "普通用户",
 };
 
-export function AppShell({ user, children }: { user: UserProfile; children: React.ReactNode }) {
+export function AppShell({
+  user,
+  departments = [],
+  children,
+}: {
+  user: UserProfile;
+  departments?: Department[];
+  children: React.ReactNode;
+}) {
+  return (
+    <DepartmentScopeProvider departments={departments}>
+      <AppShellFrame user={user}>{children}</AppShellFrame>
+    </DepartmentScopeProvider>
+  );
+}
+
+function AppShellFrame({ user, children }: { user: UserProfile; children: React.ReactNode }) {
   const pathname = usePathname();
+  const router = useRouter();
+  const {
+    departments,
+    selectedId,
+    selectedDepartment,
+    hydrated: departmentHydrated,
+    setSelectedId,
+  } = useDepartmentScope();
   const [collapsed, setCollapsed] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
@@ -121,6 +147,13 @@ export function AppShell({ user, children }: { user: UserProfile; children: Reac
   useEffect(() => () => {
     if (userMenuTimer.current) window.clearTimeout(userMenuTimer.current);
   }, []);
+
+  const departmentSyncRef = useRef(false);
+  useEffect(() => {
+    if (!departmentHydrated || departmentSyncRef.current) return;
+    departmentSyncRef.current = true;
+    if (pathname === "/admin/projects" || pathname === "/projects") router.refresh();
+  }, [departmentHydrated, pathname, router]);
 
   const isAdmin = user.role !== "user";
   const isSuperAdmin = user.role === "super_admin";
@@ -203,10 +236,25 @@ export function AppShell({ user, children }: { user: UserProfile; children: Reac
           )}
         </div>
         <nav className="sidenav-nav">
+          {!collapsed && departments.length ? (
+            <AnimatedSelect
+              label="部门选择"
+              value={selectedId}
+              options={departments.map((department) => ({ value: department.id, label: department.name }))}
+              onChange={(id) => {
+                if (id === selectedId) return;
+                setSelectedId(id);
+                if (pathname === "/admin/projects" || pathname === "/projects") router.refresh();
+              }}
+              className="sidenav-department"
+              labelClassName="sidenav-department-label"
+              triggerClassName="sidenav-department-select"
+            />
+          ) : null}
           <section className="sidenav-section">
             <div className="sidenav-heading">原型管理</div>
             <NavLink href="/projects" icon={<FolderKanban size={17} />} label="我的原型" onNavigate={closeMobileNav} />
-            {isAdmin ? <NavLink href="/admin/projects" icon={<UsersRound size={17} />} label="部门原型" onNavigate={closeMobileNav} /> : null}
+            <NavLink href="/admin/projects" icon={<UsersRound size={17} />} label="部门原型" onNavigate={closeMobileNav} />
             <NavLink href="/square" icon={<LayoutGrid size={17} />} label="公开广场" onNavigate={closeMobileNav} />
           </section>
           {isAdmin ? (

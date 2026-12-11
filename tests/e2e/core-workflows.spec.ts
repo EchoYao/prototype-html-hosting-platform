@@ -87,10 +87,13 @@ test("导航结构、部门原型筛选和无页签结构正确", async ({ page 
   await sideNav.getByRole("link", { name: "部门原型" }).click();
   await expect(page).toHaveURL(/\/admin\/projects$/);
   await expect(page.getByRole("heading", { name: "部门原型" })).toBeVisible();
-  await expect(page.locator(".admin-project-depts")).toBeVisible();
-  const departmentBox = await page.locator(".admin-project-depts").boundingBox();
-  expect(departmentBox).not.toBeNull();
-  expect(departmentBox!.width).toBeGreaterThanOrEqual(220);
+  const departmentSelect = sideNav.getByRole("combobox", { name: "部门选择" });
+  await expect(departmentSelect).toBeVisible();
+  await departmentSelect.click();
+  const firstDepartment = (await page.getByRole("option").first().innerText()).trim();
+  await page.getByRole("option").first().click();
+  await expect(page.locator(".admin-projects-scope")).toHaveText(firstDepartment);
+  await expect(page.locator(".admin-project-depts")).toHaveCount(0);
   await expect(page.locator(".group-tree")).toHaveCount(0);
   await expect(page.getByText("原型分组", { exact: true })).toHaveCount(0);
   await expect(page.locator(".admin-project-main .projects-toolbar").getByRole("combobox")).toHaveCount(0);
@@ -342,6 +345,40 @@ test("多级分组、当前分组上传、自动命名和分享复制可用", as
   await closePublicDialog.getByRole("button", { name: "保存公开设置" }).click();
   await expect(page.getByText("已取消公开", { exact: true })).toBeVisible();
   await expect(page.locator(".proto-detail-tags")).toContainText("未公开");
+});
+
+test("切换部门后按当前部门加载原型，上传归属当前部门", async ({ page }) => {
+  await login(page);
+  const departmentSelect = page.locator(".sidenav").getByRole("combobox", { name: "部门选择" });
+  await departmentSelect.click();
+  await page.getByRole("option", { name: "协作产品组", exact: true }).click();
+  await expect(departmentSelect).toHaveAttribute("title", "协作产品组");
+  await expect(page.locator(".proto-row").filter({ hasText: "内容发布协作平台" })).toBeVisible();
+  await expect(page.locator(".proto-row").filter({ hasText: "客户协作工作台" })).toHaveCount(0);
+
+  await page.locator('button[aria-label="上传原型"]').first().click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.locator(".form-hint")).toContainText("协作产品组");
+  await dialog.locator('input[type="file"]').first().setInputFiles({
+    name: "部门归属验证.html",
+    mimeType: "text/html",
+    buffer: Buffer.from("<!doctype html><html><head><meta charset=\"utf-8\"><title>部门归属验证</title></head><body><h1>department</h1></body></html>"),
+  });
+  await dialog.locator("input.ui-input").first().fill("部门归属验证");
+  const responsePromise = page.waitForResponse((response) =>
+    response.url().endsWith("/api/projects") && response.request().method() === "POST",
+  );
+  await dialog.getByRole("button", { name: /确认上传/ }).click();
+  const response = await responsePromise;
+  expect(response.status()).toBe(200);
+  const body = await response.json();
+  expect(body.project.departmentId).toBe("dept-collaboration");
+  expect(body.project.departmentName).toBe("协作产品组");
+
+  await page.locator(".sidenav").getByRole("link", { name: "部门原型" }).click();
+  await expect(page).toHaveURL(/\/admin\/projects$/);
+  await expect(page.locator(".projects-toolbar h1")).toContainText("协作产品组");
+  await expect(page.locator(".prototype-card").filter({ hasText: "部门归属验证" })).toHaveCount(1);
 });
 
 test("一级分组编辑时自动保留为一级分组", async ({ page }) => {
@@ -730,8 +767,12 @@ test("邀请码注册成功且普通管理员不能越权管理其他部门", as
   await expect(page).toHaveURL(/\/projects$/);
   const prototypeNavigation = page.locator(".sidenav");
   await expect(prototypeNavigation.getByRole("link", { name: "我的原型" })).toBeVisible();
-  await expect(prototypeNavigation.getByRole("link", { name: "部门原型" })).toHaveCount(0);
+  await expect(prototypeNavigation.getByRole("link", { name: "部门原型" })).toBeVisible();
   await expect(prototypeNavigation.getByRole("link", { name: "公开广场" })).toBeVisible();
+  await prototypeNavigation.getByRole("link", { name: "部门原型" }).click();
+  await expect(page).toHaveURL(/\/admin\/projects$/);
+  await expect(page.getByRole("heading", { name: "部门原型" })).toBeVisible();
+  await expect(page.locator(".prototype-actions")).toHaveCount(0);
 
   await logout(page);
   await login(page, "designer01", "Prototype@123");

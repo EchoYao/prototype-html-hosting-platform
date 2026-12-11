@@ -1,12 +1,14 @@
 import { ProjectsWorkspace } from "@/components/projects-workspace";
 import { requireUser } from "@/lib/auth";
 import { listCategories, listDeletedProjectsForOwner, listGroups, listProjectsForOwner } from "@/lib/data";
+import { getSelectedDepartmentScope } from "@/lib/department-selection-server";
 import { env } from "@/lib/env";
 import { getStorageUsageBytes } from "@/lib/storage-budget";
 
 export default async function ProjectsPage() {
   const user = await requireUser();
-  const [projects, trash, groups, categories, storageBytes] = await Promise.all([
+  const [{ scope }, projects, trash, groups, categories, storageBytes] = await Promise.all([
+    getSelectedDepartmentScope(user),
     listProjectsForOwner(user.id),
     listDeletedProjectsForOwner(user.id),
     listGroups(user.id),
@@ -15,7 +17,7 @@ export default async function ProjectsPage() {
   ]);
   return (
     <ProjectsWorkspace
-      initialProjects={projects}
+      initialProjects={projects.filter((project) => scope.has(project.departmentId))}
       initialTrash={trash}
       initialGroups={groups}
       categories={categories}

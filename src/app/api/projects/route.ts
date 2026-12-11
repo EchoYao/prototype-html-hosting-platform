@@ -4,6 +4,8 @@ import { nanoid } from "nanoid";
 import { getCurrentUser } from "@/lib/auth";
 import { captureDemoProjectPreview, captureProjectPreview } from "@/lib/capture-preview";
 import { query, withTransaction } from "@/lib/db";
+import { listDepartments } from "@/lib/data";
+import { getAllowedDepartmentIds } from "@/lib/department-scope";
 import { demoStore } from "@/lib/demo-store";
 import { isDemoMode } from "@/lib/env";
 import { removeStoredFile, removeStoredPrototype, writePrototypeBundle, writeUpdateSnapshot } from "@/lib/file-storage";
@@ -54,6 +56,18 @@ export async function POST(request: Request) {
       if (!ownsGroup) throw new Error("所选分组不存在");
     }
 
+    const requestedDepartmentId = String(form.get("departmentId") ?? "").trim();
+    let departmentId = user.departmentId;
+    let departmentName = user.departmentName;
+    if (requestedDepartmentId && requestedDepartmentId !== departmentId) {
+      const allowed = await getAllowedDepartmentIds(user);
+      if (!allowed.has(requestedDepartmentId)) throw new Error("所选部门不在管理范围内");
+      const target = (await listDepartments()).find((department) => department.id === requestedDepartmentId);
+      if (!target) throw new Error("所选部门不存在");
+      departmentId = target.id;
+      departmentName = target.name;
+    }
+
     const id = crypto.randomUUID();
     const updateId = crypto.randomUUID();
     const now = new Date().toISOString();
@@ -83,7 +97,7 @@ export async function POST(request: Request) {
             shareCode,
             name,
             user.id,
-            user.departmentId,
+            departmentId,
             groupId,
             htmlPath,
             upload.totalSize,
@@ -123,8 +137,8 @@ export async function POST(request: Request) {
       name,
       ownerId: user.id,
       ownerName: user.name,
-      departmentId: user.departmentId,
-      departmentName: user.departmentName,
+      departmentId,
+      departmentName,
       groupId,
       categoryId: null,
       categoryName: null,

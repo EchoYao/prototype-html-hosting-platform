@@ -29,6 +29,7 @@ import {
   UploadCloud,
   X,
 } from "lucide-react";
+import { useDepartmentScope } from "@/components/department-scope";
 import { PlatformSelect, PlatformTreeSelect } from "@/components/platform-select";
 import { SuccessMessage } from "@/components/success-message";
 import { ConfirmDialog } from "@/components/confirm-dialog";
@@ -174,6 +175,7 @@ export function ProjectsWorkspace({
   const [groupPanelOpen, setGroupPanelOpen] = useState(false);
   const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
   const [search, setSearch] = useState("");
+  const { selectedId: selectedDepartmentId, selectedDepartment } = useDepartmentScope();
   const [dialog, setDialog] = useState<Dialog>(null);
   const [dialogClosing, setDialogClosing] = useState(false);
   const dialogCloseTimer = useRef<number | null>(null);
@@ -498,6 +500,7 @@ export function ProjectsWorkspace({
       await appendPrototypeUpload(form, uploadSelection, setUploadProgress);
       if (name.trim()) form.set("name", name.trim());
       if (groupId) form.set("groupId", groupId);
+      if (!activeProject && selectedDepartmentId) form.set("departmentId", selectedDepartmentId);
       const result = await uploadPrototypeForm<{ project: PrototypeProject }>(
         endpoint,
         form,
@@ -1266,7 +1269,7 @@ export function ProjectsWorkspace({
           <PrototypeUploadPicker disabled={loading} selection={uploadSelection} onError={setError} onChange={(selection) => { setUploadSelection(selection); if (!name.trim()) setName(selection.suggestedName); }} />
           {uploadProgress ? <PrototypeUploadProgressBar progress={uploadProgress} /> : null}
           <label className="form-field"><span className="form-label">原型名称</span><input className="ui-input" value={name} onChange={(event) => setName(event.target.value)} placeholder="留空则使用文件名" maxLength={80} /></label>
-          {!activeProject ? <label className="form-field"><span className="form-label">所属分组</span><PlatformTreeSelect value={groupId} onChange={setGroupId} emptyLabel="未分组" nodes={groups.map((group) => ({ id: group.id, label: group.name, parentId: group.parentId }))} /></label> : <div className="replace-note"><RefreshCw size={16} /><span>更新成功后，新文件会直接替换旧文件，旧文件将被删除。</span></div>}
+          {!activeProject ? <><label className="form-field"><span className="form-label">所属分组</span><PlatformTreeSelect value={groupId} onChange={setGroupId} emptyLabel="未分组" nodes={groups.map((group) => ({ id: group.id, label: group.name, parentId: group.parentId }))} /></label><p className="form-hint">归属部门：{selectedDepartment?.name ?? "未选择部门"}</p></> : <div className="replace-note"><RefreshCw size={16} /><span>更新成功后，新文件会直接替换旧文件，旧文件将被删除。</span></div>}
           {error ? <div className="field-error">{error}</div> : null}
         </div>
       </Modal> : null}

@@ -216,6 +216,28 @@ h3,
   border-top: 1px solid var(--border);
 }
 
+.sidenav-department {
+  gap: 0;
+  padding: 0 0 8px;
+}
+
+.animated-select-label.sidenav-department-label {
+  display: flex;
+  align-items: center;
+  height: 28px;
+  padding: 0 10px;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 500;
+}
+
+.animated-select-trigger.sidenav-department-select {
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 10px;
+}
+
 .sidenav-heading {
   padding: 12px 10px 6px;
   color: var(--muted-foreground);
@@ -586,8 +608,8 @@ h3,
 .projects-layout,
 .organization-layout,
 .admin-projects-layout {
-  gap: 20px;
-  grid-template-columns: 248px minmax(0, 1fr);
+  gap: 0;
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .group-tree,
@@ -707,6 +729,13 @@ h3,
 .people-panel {
   padding: 0;
   background: transparent;
+}
+
+.admin-projects-scope {
+  margin-left: 8px;
+  color: var(--muted-foreground);
+  font-size: 13px;
+  font-weight: 400;
 }
 
 .projects-toolbar,
@@ -1256,6 +1285,202 @@ textarea.ui-input:focus {
 }
 
 /* Platform select popovers */
+/* Animated select ------------------------------------------------------- */
+
+.animated-select {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.animated-select-label {
+  color: var(--text);
+  font-size: 13px;
+  line-height: 16px;
+  font-weight: 500;
+}
+
+.animated-select-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--background);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 400;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.15s, border-color 0.15s, box-shadow 0.15s;
+}
+
+.animated-select-trigger:hover {
+  background: var(--muted);
+}
+
+.animated-select-trigger:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--background), 0 0 0 4px var(--primary);
+}
+
+.animated-select-value {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.animated-select-chevron {
+  flex: 0 0 auto;
+  color: var(--muted-foreground);
+  transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.animated-select.is-open .animated-select-chevron {
+  transform: rotate(180deg);
+}
+
+.animated-select-menu {
+  position: fixed;
+  z-index: 120;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--background);
+  box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.1), 0 4px 6px -4px rgba(0, 0, 0, 0.1);
+  animation: animated-select-in 0.18s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animated-select-menu[data-side="top"] {
+  transform-origin: bottom;
+  animation-name: animated-select-in-top;
+}
+
+.animated-select-menu.is-closing {
+  animation: animated-select-out 0.12s ease-in both;
+}
+
+.animated-select-menu[data-side="top"].is-closing {
+  animation-name: animated-select-out-top;
+}
+
+.animated-select-list {
+  padding: 4px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  outline: none;
+}
+
+.animated-select-option {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 12px;
+  border: 0;
+  border-radius: 14px;
+  background: transparent;
+  color: var(--text);
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 400;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.12s;
+}
+
+.animated-select-option.is-active {
+  background: var(--muted);
+}
+
+.animated-select-option:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.animated-select-option-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.animated-select-check {
+  flex: 0 0 auto;
+  margin-left: auto;
+  color: inherit;
+  animation: animated-select-check-in 0.16s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@keyframes animated-select-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.97);
+  }
+
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes animated-select-in-top {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.97);
+  }
+
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes animated-select-out {
+  to {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.97);
+  }
+}
+
+@keyframes animated-select-out-top {
+  to {
+    opacity: 0;
+    transform: translateY(4px) scale(0.97);
+  }
+}
+
+@keyframes animated-select-check-in {
+  from {
+    opacity: 0;
+    transform: scale(0.4);
+  }
+
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animated-select-menu,
+  .animated-select-check {
+    animation: none;
+  }
+
+  .animated-select-chevron {
+    transition: none;
+  }
+}
+
 .platform-select-trigger {
   height: 32px;
   border: 1px solid var(--border);
@@ -1813,6 +2038,13 @@ textarea.ui-input:focus {
 .modal .form-label {
   font-size: 12.5px;
   font-weight: 500;
+}
+
+.form-hint {
+  margin: -2px 0 0;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  line-height: 18px;
 }
 
 .modal .dialog-form {
@@ -2427,10 +2659,13 @@ textarea.ui-input:focus {
   }
 
   .projects-layout,
-  .organization-layout,
-  .admin-projects-layout {
+  .organization-layout {
     gap: 14px;
     grid-template-columns: 232px minmax(0, 1fr);
+  }
+
+  .admin-projects-layout {
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .metric-grid {

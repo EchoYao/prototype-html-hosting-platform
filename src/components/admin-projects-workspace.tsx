@@ -12,13 +12,14 @@ import {
   Grid2X2,
   List,
   LoaderCircle,
-  PanelLeft,
   RefreshCw,
   Search,
   Share2,
   Trash2,
   X,
 } from "lucide-react";
+import { useDepartmentScope } from "@/components/department-scope";
+import { departmentDescendantIds } from "@/lib/department-tree";
 import { PlatformSelect } from "@/components/platform-select";
 import { Pagination } from "@/components/pagination";
 import { SuccessMessage } from "@/components/success-message";
@@ -55,21 +56,6 @@ function formatDate(value: string) {
   }).format(new Date(value));
 }
 
-function descendantIds(departments: Department[], root: string) {
-  const ids = new Set([root]);
-  let changed = true;
-  while (changed) {
-    changed = false;
-    departments.forEach((item) => {
-      if (item.parentId && ids.has(item.parentId) && !ids.has(item.id)) {
-        ids.add(item.id);
-        changed = true;
-      }
-    });
-  }
-  return ids;
-}
-
 export function AdminProjectsWorkspace({
   initialProjects,
   departments,
@@ -84,9 +70,9 @@ export function AdminProjectsWorkspace({
   canManage: boolean;
 }) {
   const router = useRouter();
+  const { selectedId, selectedDepartment } = useDepartmentScope();
   const [projects, setProjects] = useState(initialProjects);
   const [projectsSource, setProjectsSource] = useState(initialProjects);
-  const [departmentId, setDepartmentId] = useState(departments[0]?.id ?? "");
   const [view, setView] = useState<"card" | "list">("card");
   const [page, setPage] = useState(1);
   const [cardPageSize, setCardPageSize] = useState(12);
@@ -106,7 +92,6 @@ export function AdminProjectsWorkspace({
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState("");
-  const [mobileDepartmentsOpen, setMobileDepartmentsOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<PrototypeProject | null>(null);
 
   const pendingPreviewIds = projects
@@ -178,15 +163,19 @@ export function AdminProjectsWorkspace({
   }
 
   const visible = useMemo(() => {
-    const deptIds = departmentId
-      ? descendantIds(departments, departmentId)
+    const deptIds = selectedId
+      ? departmentDescendantIds(departments, selectedId)
       : new Set(departments.map((item) => item.id));
     return projects
       .filter((project) => deptIds.has(project.departmentId))
       .filter((project) =>
         project.name.toLowerCase().includes(search.trim().toLowerCase()),
       );
-  }, [departmentId, departments, projects, search]);
+  }, [selectedId, departments, projects, search]);
+  useEffect(() => {
+    setPage(1);
+  }, [selectedId]);
+
   const pageSize = view === "card" ? cardPageSize : listPageSize;
   const pageCount = Math.max(1, Math.ceil(visible.length / pageSize));
   const safePage = Math.min(page, pageCount);
@@ -349,41 +338,6 @@ export function AdminProjectsWorkspace({
     else setError("浏览器未授权复制，请手动选择分享信息");
   }
 
-  function renderDepartments(
-    parent: string | null,
-    depth = 0,
-  ): React.ReactNode {
-    return departments
-      .filter(
-        (item) =>
-          item.parentId === parent ||
-          (parent === null &&
-            item.parentId &&
-            !departments.some((entry) => entry.id === item.parentId)),
-      )
-      .map((item) => (
-        <div key={item.id}>
-          <button
-            className={`admin-dept-item${departmentId === item.id ? " is-active" : ""}`}
-            style={{ paddingLeft: 12 + depth * 16 }}
-            onClick={() => {
-              setDepartmentId(item.id);
-              setPage(1);
-              setMobileDepartmentsOpen(false);
-            }}
-          >
-            <span>{item.name}</span>
-            <b>
-              {projects.filter((project) =>
-                descendantIds(departments, item.id).has(project.departmentId),
-              ).length}
-            </b>
-          </button>
-          {renderDepartments(item.id, depth + 1)}
-        </div>
-      ));
-  }
-
   useEffect(() => {
     if (!dialog) return;
     const onKey = (event: KeyboardEvent) => {
@@ -396,18 +350,15 @@ export function AdminProjectsWorkspace({
   return (
     <section className="admin-projects-layout">
       <SuccessMessage message={message} onClose={() => setMessage("")} />
-      <aside className={`admin-project-depts mobile-context-panel${mobileDepartmentsOpen ? " is-open" : ""}`} id="admin-project-department-panel">
-        <header>部门范围</header>
-        {renderDepartments(null)}
-      </aside>
-      <button className={`mobile-context-backdrop${mobileDepartmentsOpen ? " is-open" : ""}`} type="button" aria-label="关闭部门范围" tabIndex={mobileDepartmentsOpen ? 0 : -1} onClick={() => setMobileDepartmentsOpen(false)} />
       <div className="admin-project-main">
         <header className="projects-toolbar">
           <div>
-            <h1>部门原型</h1>
+            <h1>
+              部门原型
+              {selectedDepartment ? <small className="admin-projects-scope">{selectedDepartment.name}</small> : null}
+            </h1>
           </div>
           <div className="projects-toolbar-actions">
-            <button className="ui-button mobile-context-trigger" type="button" aria-controls="admin-project-department-panel" aria-expanded={mobileDepartmentsOpen} onClick={() => setMobileDepartmentsOpen(true)}><PanelLeft size={16} />部门</button>
             <label className="search-box">
               <input
                 className="ui-input"
@@ -438,7 +389,7 @@ export function AdminProjectsWorkspace({
         {error && !dialog ? <div className="inline-error">{error}</div> : null}
         <div className="projects-results">
         {visible.length === 0 ? (
-          <div className="empty-state"><FileCode2 size={42} /><b>暂无部门原型</b><p>当前部门范围内没有符合条件的原型</p></div>
+          <div className="empty-state"><FileCode2 size={42} /><b>暂无部门原型</b><p>当前部门下没有符合条件的原型</p></div>
         ) : view === "card" ? (
           <div className="prototype-grid">
             {pagedProjects.map((project, index) => (
@@ -658,7 +609,7 @@ export function AdminProjectsWorkspace({
                     {uploadProgress ? <PrototypeUploadProgressBar progress={uploadProgress} /> : null}
                     <div className="replace-note">
                       <RefreshCw size={16} />
-                      更新成功后删除旧文件，不保留历史版本。
+                      更新成功后会保留本次上传记录，可随时在更新记录中下载。
                     </div>
                   </>
                 ) : dialog === "public" ? (
