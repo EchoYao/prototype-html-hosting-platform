@@ -16,6 +16,11 @@ export async function DELETE(request: Request) {
     const removed = demoStore.projects.filter((project) => project.ownerId === user.id && project.deletedAt);
     const ids = new Set(removed.map((project) => project.id));
     demoStore.projects = demoStore.projects.filter((project) => !ids.has(project.id));
+    demoStore.projectUpdates = demoStore.projectUpdates.filter((record) => {
+      if (!ids.has(record.projectId)) return true;
+      demoStore.updateFiles.delete(record.id);
+      return false;
+    });
     ids.forEach((id) => {
       demoStore.sharePasswords.delete(id);
       demoStore.previewFiles.delete(id);
@@ -29,16 +34,30 @@ export async function DELETE(request: Request) {
     return NextResponse.json({ ok: true, removed: removed.length });
   }
 
-  const result = await query<{ id: string; html_path: string; preview_path: string | null }>(
-    `delete from projects
-      where owner_id = $1 and deleted_at is not null
-      returning id, html_path, preview_path`,
+  const targets = await query<{
+    id: string;
+    html_path: string;
+    preview_path: string | null;
+    archive_paths: string[] | null;
+  }>(
+    `select p.id, p.html_path, p.preview_path,
+            array(
+              select pu.archive_path from project_updates pu
+               where pu.project_id = p.id and pu.archive_path is not null
+            ) as archive_paths
+       from projects p
+      where p.owner_id = $1 and p.deleted_at is not null`,
+    [user.id],
+  );
+  const result = await query<{ id: string }>(
+    "delete from projects where owner_id = $1 and deleted_at is not null returning id",
     [user.id],
   );
   await Promise.all(
-    result.rows.flatMap((project) => [
+    targets.rows.flatMap((project) => [
       removeStoredPrototype(project.html_path),
       removeStoredFile(project.preview_path),
+      ...(project.archive_paths ?? []).map((archivePath) => removeStoredFile(archivePath)),
     ]),
   ).catch((error) => console.error("清空回收站时文件清理失败", error));
   return NextResponse.json({ ok: true, removed: result.rows.length });

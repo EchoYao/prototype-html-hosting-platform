@@ -51,6 +51,18 @@ export async function writePreviewFile(ownerId: string, projectId: string, conte
   return writeStoredFile(relativePath, content);
 }
 
+export async function writeUpdateSnapshot(
+  ownerId: string,
+  projectId: string,
+  updateId: string,
+  content: Uint8Array,
+  extension: string,
+) {
+  const safeExtension = extension.replace(/[^a-z0-9]/gi, "").slice(0, 8) || "bin";
+  const relativePath = path.posix.join("history", ownerId, projectId, `${updateId}.${safeExtension}`);
+  return writeStoredFile(relativePath, content);
+}
+
 export async function readStoredFile(relativePath: string) {
   return readFile(resolveStoredPath(relativePath));
 }

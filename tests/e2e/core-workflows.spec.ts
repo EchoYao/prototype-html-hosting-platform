@@ -878,3 +878,31 @@ test("390px 移动视口下导航、内容和用户菜单不横向溢出", async
   }));
   expect(adminMetrics.scrollWidth).toBeLessThanOrEqual(adminMetrics.clientWidth + 1);
 });
+
+test("更新记录展示最近更新时间与各次上传文件", async ({ page }) => {
+  await login(page);
+  await page.locator(".proto-row").first().click();
+  await page.locator(".proto-detail-title .proto-history-inline").click();
+
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toBeVisible();
+  await expect(dialog).toContainText("更新记录");
+  await expect(dialog).toContainText("2 条记录");
+
+  const records = dialog.locator(".proto-history-list li");
+  await expect(records).toHaveCount(2);
+  await expect(records.first()).toContainText("更新文件");
+  await expect(records.first()).toContainText("客户协作工作台.html");
+  await expect(records.last()).toContainText("首次上传");
+  await expect(records.last()).toContainText("客户协作工作台-v1.html");
+
+  const downloadLink = dialog.locator(".proto-history-file.is-download").first();
+  await expect(downloadLink).toHaveAttribute("href", /\/updates\/.+\/download$/);
+  const downloadPromise = page.waitForEvent("download");
+  await downloadLink.click();
+  const download = await downloadPromise;
+  expect(download.suggestedFilename()).toContain("客户协作工作台");
+
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+});

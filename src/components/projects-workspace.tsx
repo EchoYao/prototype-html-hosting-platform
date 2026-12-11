@@ -17,6 +17,7 @@ import {
   Folder,
   FolderPlus,
   Globe2,
+  History,
   Link2,
   LoaderCircle,
   Plus,
@@ -49,9 +50,9 @@ import {
   uploadPrototypeForm,
   type PrototypeUploadProgress,
 } from "@/lib/prototype-upload-client";
-import type { BusinessCategory, PrototypeGroup, PrototypeProject } from "@/lib/types";
+import type { BusinessCategory, ProjectUpdate, PrototypeGroup, PrototypeProject } from "@/lib/types";
 
-type Dialog = "upload" | "edit" | "share" | "public" | "group" | null;
+type Dialog = "upload" | "edit" | "share" | "public" | "group" | "history" | null;
 type SharePreset = "1d" | "7d" | "30d" | "forever" | "custom";
 type DeleteTarget = { type: "group"; item: PrototypeGroup } | { type: "project"; item: PrototypeProject };
 
@@ -97,8 +98,9 @@ function formatBytes(value: number) {
   return `${(value / 1024 / 1024).toFixed(1)}MB`;
 }
 
-function Modal({ title, children, onClose, footer, wide = false }: {
+function Modal({ title, description, children, onClose, footer, wide = false }: {
   title: string;
+  description?: string;
   children: React.ReactNode;
   onClose: () => void;
   footer: React.ReactNode;
@@ -128,7 +130,10 @@ function Modal({ title, children, onClose, footer, wide = false }: {
     <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
       <section className={`modal${wide ? " modal-wide" : ""}`} role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1} ref={dialogRef}>
         <header className="modal-header">
-          <h2 className="modal-title" id={titleId}>{title}</h2>
+          <div className="modal-heading">
+            <h2 className="modal-title" id={titleId}>{title}</h2>
+            {description ? <p className="modal-description">{description}</p> : null}
+          </div>
           <button className="icon-button" type="button" title="关闭" onClick={onClose}><X size={18} /></button>
         </header>
         <div className="modal-body">{children}</div>
@@ -170,6 +175,11 @@ export function ProjectsWorkspace({
   const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
   const [search, setSearch] = useState("");
   const [dialog, setDialog] = useState<Dialog>(null);
+  const [dialogClosing, setDialogClosing] = useState(false);
+  const dialogCloseTimer = useRef<number | null>(null);
+  const [updateHistory, setUpdateHistory] = useState<ProjectUpdate[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState("");
   const [activeProject, setActiveProject] = useState<PrototypeProject | null>(null);
   const [uploadSelection, setUploadSelection] = useState<PrototypeUploadSelection | null>(null);
   const [uploadProgress, setUploadProgress] = useState<PrototypeUploadProgress | null>(null);
@@ -343,6 +353,11 @@ export function ProjectsWorkspace({
   };
 
   const resetDialog = () => {
+    if (dialogCloseTimer.current) {
+      window.clearTimeout(dialogCloseTimer.current);
+      dialogCloseTimer.current = null;
+    }
+    setDialogClosing(false);
     setDialog(null);
     setError("");
     setUploadSelection(null);
@@ -352,9 +367,27 @@ export function ProjectsWorkspace({
   };
 
   const closeDialog = () => {
-    if (loading) return;
-    resetDialog();
+    if (loading || dialogClosing) return;
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      resetDialog();
+      return;
+    }
+    setDialogClosing(true);
+    dialogCloseTimer.current = window.setTimeout(() => resetDialog(), 160);
   };
+
+  useEffect(() => () => {
+    if (dialogCloseTimer.current) window.clearTimeout(dialogCloseTimer.current);
+  }, []);
+
+  function beginDialog(next: Exclude<Dialog, null>) {
+    if (dialogCloseTimer.current) {
+      window.clearTimeout(dialogCloseTimer.current);
+      dialogCloseTimer.current = null;
+    }
+    setDialogClosing(false);
+    setDialog(next);
+  }
 
   function isFileDrag(event: React.DragEvent) {
     return Array.from(event.dataTransfer.types).includes("Files");
@@ -393,7 +426,7 @@ export function ProjectsWorkspace({
       setUploadSelection(selection);
       setUploadProgress(null);
       setError("");
-      setDialog("upload");
+      beginDialog("upload");
     } catch (dropError) {
       setError(dropError instanceof Error ? dropError.message : "无法读取拖入的内容");
     }
@@ -406,14 +439,31 @@ export function ProjectsWorkspace({
     setUploadSelection(null);
     setUploadProgress(null);
     setError("");
-    setDialog("upload");
+    beginDialog("upload");
   }
 
   function openEdit(project: PrototypeProject) {
     setActiveProject(project);
     setName(project.name);
     setGroupId(project.groupId ?? "");
-    setDialog("edit");
+    beginDialog("edit");
+  }
+
+  async function openHistory(project: PrototypeProject) {
+    beginDialog("history");
+    setHistoryLoading(true);
+    setHistoryError("");
+    setUpdateHistory([]);
+    try {
+      const response = await fetch(withBasePath(`/api/projects/${project.id}/updates`));
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result.message ?? "更新记录加载失败");
+      setUpdateHistory(Array.isArray(result.updates) ? result.updates : []);
+    } catch (error) {
+      setHistoryError(error instanceof Error ? error.message : "更新记录加载失败");
+    } finally {
+      setHistoryLoading(false);
+    }
   }
 
   function openShare(project: PrototypeProject) {
@@ -422,7 +472,7 @@ export function ProjectsWorkspace({
     setShareExpiresAt(toDatetimeLocalValue(project.shareExpiresAt));
     setSharePreset(project.shareExpiresAt ? "custom" : "forever");
     setSharePassword(project.sharePassword ?? "");
-    setDialog("share");
+    beginDialog("share");
   }
 
   function openPublic(project: PrototypeProject) {
@@ -430,7 +480,7 @@ export function ProjectsWorkspace({
     setPublicEnabled(project.isPublic);
     setCategoryId(project.categoryId ?? "");
     setError("");
-    setDialog("public");
+    beginDialog("public");
   }
 
   async function uploadSelected() {
@@ -668,7 +718,7 @@ export function ProjectsWorkspace({
     setGroupName(group?.name ?? "");
     setGroupParentId(group ? group.parentId ?? "" : parentId ?? selectedGroup ?? "");
     setError("");
-    setDialog("group");
+    beginDialog("group");
   }
 
   function groupDescendantIds(rootId: string) {
@@ -734,7 +784,7 @@ export function ProjectsWorkspace({
 
   return (
     <section
-      className={`proto-workspace${mobileDetailOpen ? " is-mobile-detail" : ""}`}
+      className={`proto-workspace${mobileDetailOpen ? " is-mobile-detail" : ""}${dialogClosing ? " is-dialog-closing" : ""}`}
       onDragEnter={handleDragEnter}
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
@@ -956,7 +1006,19 @@ export function ProjectsWorkspace({
                 </div>
                 <p>
                   {currentProject.ownerName} · {currentProject.departmentName} · 更新于{" "}
-                  {new Date(currentProject.updatedAt).toLocaleString("zh-CN", { hour12: false })} ·{" "}
+                  {new Date(currentProject.updatedAt).toLocaleString("zh-CN", { hour12: false })}
+                  {!trashMode ? (
+                    <button
+                      className="proto-history-inline"
+                      type="button"
+                      title="更新记录"
+                      aria-label="更新记录"
+                      onClick={() => void openHistory(currentProject)}
+                    >
+                      <History size={13} />
+                    </button>
+                  ) : null}
+                  {" · "}
                   <span className="proto-visit-count">{currentProject.visitCount}</span> 次访问
                 </p>
               </div>
@@ -1072,7 +1134,23 @@ export function ProjectsWorkspace({
                 <div><dt>文件大小</dt><dd>{formatBytes(currentProject.fileSize)}</dd></div>
                 <div><dt>访问量</dt><dd>{currentProject.visitCount}</dd></div>
                 <div><dt>创建时间</dt><dd>{new Date(currentProject.createdAt).toLocaleDateString("zh-CN")}</dd></div>
-                <div><dt>更新时间</dt><dd>{new Date(currentProject.updatedAt).toLocaleString("zh-CN", { hour12: false })}</dd></div>
+                <div>
+                  <dt>更新时间</dt>
+                  <dd className="proto-info-time">
+                    <time>{new Date(currentProject.updatedAt).toLocaleString("zh-CN", { hour12: false })}</time>
+                    {!trashMode ? (
+                      <button
+                        className="proto-history-inline"
+                        type="button"
+                        title="更新记录"
+                        aria-label="更新记录"
+                        onClick={() => void openHistory(currentProject)}
+                      >
+                        <History size={14} />
+                      </button>
+                    ) : null}
+                  </dd>
+                </div>
                 {trashMode && currentProject.deletedAt ? (
                   <div><dt>删除时间</dt><dd>{new Date(currentProject.deletedAt).toLocaleString("zh-CN", { hour12: false })}</dd></div>
                 ) : null}
@@ -1124,7 +1202,66 @@ export function ProjectsWorkspace({
         onConfirm={() => void emptyTrash()}
       />
 
-      {dialog === "upload" ? <Modal title={activeProject ? "更新原型" : "上传原型"} onClose={closeDialog} footer={<><button className="ui-button" onClick={closeDialog}>取消</button><button className="ui-button ui-button-primary" disabled={loading || !uploadSelection} onClick={() => void uploadSelected()}><UploadCloud size={16} />{loading ? "正在处理..." : activeProject ? "确认更新" : "确认上传"}</button></>}>
+      {dialog === "history" && currentProject ? (
+        <Modal
+          title="更新记录"
+          description="查看每次上传与文件更新的记录"
+          onClose={closeDialog}
+          footer={<button className="ui-button" onClick={closeDialog}>关闭</button>}
+        >
+          <div className="proto-history">
+            <div className="proto-history-head">
+              <span>{currentProject.name}</span>
+              <small>{historyLoading ? "加载中" : `${updateHistory.length} 条记录`}</small>
+            </div>
+            {historyLoading ? (
+              <div className="proto-history-state">正在加载更新记录…</div>
+            ) : historyError ? (
+              <div className="field-error">{historyError}</div>
+            ) : updateHistory.length === 0 ? (
+              <div className="proto-history-state">暂无更新记录</div>
+            ) : (
+              <ol className="proto-history-list">
+                {updateHistory.map((item) => (
+                  <li key={item.id}>
+                    <span className={`proto-history-dot${item.kind === "initial" ? " is-initial" : ""}`} aria-hidden="true" />
+                    <div className="proto-history-main">
+                      <div className="proto-history-top">
+                        <b>{item.kind === "initial" ? "首次上传" : "更新文件"}</b>
+                        <time>{new Date(item.createdAt).toLocaleString("zh-CN", { hour12: false })}</time>
+                      </div>
+                      {item.hasArchive ? (
+                        <a
+                          className="proto-history-file is-download"
+                          href={withBasePath(`/api/projects/${currentProject.id}/updates/${item.id}/download`)}
+                          download
+                          title={`下载 ${item.sourceName}`}
+                        >
+                          <FileCode2 size={14} />
+                          <span>{item.sourceName}</span>
+                          <small>{formatBytes(item.fileSize)}</small>
+                          <Download size={13} className="proto-history-download" />
+                        </a>
+                      ) : (
+                        <div className="proto-history-file">
+                          <FileCode2 size={14} />
+                          <span title={item.sourceName}>{item.sourceName}</span>
+                          <small>{formatBytes(item.fileSize)}</small>
+                          <em className="proto-history-missing">未归档</em>
+                        </div>
+                      )}
+                      <small className="proto-history-actor">操作人：{item.actorName}</small>
+                    </div>
+                  </li>
+                ))}
+              </ol>
+            )}
+            <p className="proto-history-note">首次上传与每次更新文件都会记录在这里。</p>
+          </div>
+        </Modal>
+      ) : null}
+
+      {dialog === "upload" ? <Modal title={activeProject ? "更新原型" : "上传原型"} description="上传后自动生成首页预览，并生成独立访问入口" onClose={closeDialog} footer={<><button className="ui-button" onClick={closeDialog}>取消</button><button className="ui-button ui-button-primary" disabled={loading || !uploadSelection} onClick={() => void uploadSelected()}><UploadCloud size={16} />{loading ? "正在处理..." : activeProject ? "确认更新" : "确认上传"}</button></>}>
         <div className="dialog-form">
           <PrototypeUploadPicker disabled={loading} selection={uploadSelection} onError={setError} onChange={(selection) => { setUploadSelection(selection); if (!name.trim()) setName(selection.suggestedName); }} />
           {uploadProgress ? <PrototypeUploadProgressBar progress={uploadProgress} /> : null}
@@ -1134,13 +1271,14 @@ export function ProjectsWorkspace({
         </div>
       </Modal> : null}
 
-      {dialog === "edit" && activeProject ? <Modal title="编辑原型" onClose={closeDialog} footer={<><button className="ui-button" onClick={closeDialog}>取消</button><button className="ui-button ui-button-primary" disabled={loading} onClick={() => void saveEdit()}>{loading ? "保存中..." : "保存"}</button></>}><div className="dialog-form"><label className="form-field"><span className="form-label form-label-required">原型名称</span><input className="ui-input" value={name} onChange={(event) => setName(event.target.value)} maxLength={80} /></label><label className="form-field"><span className="form-label">所属分组</span><PlatformTreeSelect value={groupId} onChange={setGroupId} emptyLabel="未分组" nodes={groups.map((group) => ({ id: group.id, label: group.name, parentId: group.parentId }))} /></label>{error ? <div className="field-error">{error}</div> : null}</div></Modal> : null}
+      {dialog === "edit" && activeProject ? <Modal title="编辑原型" description="修改原型名称和所属分组" onClose={closeDialog} footer={<><button className="ui-button" onClick={closeDialog}>取消</button><button className="ui-button ui-button-primary" disabled={loading} onClick={() => void saveEdit()}>{loading ? "保存中..." : "保存"}</button></>}><div className="dialog-form"><label className="form-field"><span className="form-label form-label-required">原型名称</span><input className="ui-input" value={name} onChange={(event) => setName(event.target.value)} maxLength={80} /></label><label className="form-field"><span className="form-label">所属分组</span><PlatformTreeSelect value={groupId} onChange={setGroupId} emptyLabel="未分组" nodes={groups.map((group) => ({ id: group.id, label: group.name, parentId: group.parentId }))} /></label>{error ? <div className="field-error">{error}</div> : null}</div></Modal> : null}
 
-      {dialog === "public" && activeProject ? <Modal title="公开设置" onClose={closeDialog} footer={<><button className="ui-button" onClick={closeDialog}>取消</button><button className="ui-button ui-button-primary" disabled={loading} onClick={() => void savePublic()}>{loading ? "保存中..." : "保存公开设置"}</button></>}><div className="dialog-form"><div className="share-switch-row"><div><b>公开到广场</b><p>开启后，所有已登录人员均可在公开广场访问。</p></div><button className={`toggle-switch${publicEnabled ? " is-on" : ""}`} type="button" role="switch" aria-label="公开到广场" aria-checked={publicEnabled} onClick={() => setPublicEnabled((value) => !value)} /></div>{publicEnabled ? <label className="form-field"><span className="form-label form-label-required">业务分类</span><PlatformSelect value={categoryId} onChange={setCategoryId} placeholder="请选择一级分类" options={categories.filter((item) => item.enabled).map((category) => ({ value: category.id, label: category.name }))} /></label> : null}{error ? <div className="field-error">{error}</div> : null}</div></Modal> : null}
+      {dialog === "public" && activeProject ? <Modal title="公开设置" description="控制原型是否展示在公开广场" onClose={closeDialog} footer={<><button className="ui-button" onClick={closeDialog}>取消</button><button className="ui-button ui-button-primary" disabled={loading} onClick={() => void savePublic()}>{loading ? "保存中..." : "保存公开设置"}</button></>}><div className="dialog-form"><div className="share-switch-row"><div><b>公开到广场</b><p>开启后，所有已登录人员均可在公开广场访问。</p></div><button className={`toggle-switch${publicEnabled ? " is-on" : ""}`} type="button" role="switch" aria-label="公开到广场" aria-checked={publicEnabled} onClick={() => setPublicEnabled((value) => !value)} /></div>{publicEnabled ? <label className="form-field"><span className="form-label form-label-required">业务分类</span><PlatformSelect value={categoryId} onChange={setCategoryId} placeholder="请选择一级分类" options={categories.filter((item) => item.enabled).map((category) => ({ value: category.id, label: category.name }))} /></label> : null}{error ? <div className="field-error">{error}</div> : null}</div></Modal> : null}
 
       {dialog === "share" && activeProject ? (
         <Modal
           title="分享设置"
+          description="配置分享链接、有效期和访问密码"
           onClose={closeDialog}
           footer={<><button className="ui-button" onClick={closeDialog}>取消</button><button className="ui-button ui-button-primary" disabled={loading} onClick={() => void saveShare()}>{loading ? "保存中..." : "保存分享设置"}</button></>}
         >
@@ -1206,7 +1344,7 @@ export function ProjectsWorkspace({
         </Modal>
       ) : null}
 
-      {dialog === "group" ? <Modal title={activeGroup ? "编辑分组" : "新增分组"} onClose={closeDialog} footer={<><button className="ui-button" onClick={closeDialog}>取消</button><button className="ui-button ui-button-primary" disabled={loading} onClick={() => void saveGroup()}>{activeGroup ? <Edit3 size={16} /> : <FolderPlus size={16} />}{loading ? "保存中..." : "保存"}</button></>}><div className="dialog-form"><label className="form-field"><span className="form-label form-label-required">分组名称</span><input className="ui-input" value={groupName} onChange={(event) => setGroupName(event.target.value)} placeholder="请输入分组名称" maxLength={30} autoFocus /></label><label className="form-field"><span className="form-label">上级分组</span><PlatformTreeSelect value={groupParentId} onChange={setGroupParentId} emptyLabel="无，作为一级分组" nodes={groups.filter((group) => !activeGroup || !groupDescendantIds(activeGroup.id).has(group.id)).map((group) => ({ id: group.id, label: group.name, parentId: group.parentId }))} /></label>{error ? <div className="field-error">{error}</div> : null}</div></Modal> : null}
+      {dialog === "group" ? <Modal title={activeGroup ? "编辑分组" : "新增分组"} description="用分组整理当前账号下的原型" onClose={closeDialog} footer={<><button className="ui-button" onClick={closeDialog}>取消</button><button className="ui-button ui-button-primary" disabled={loading} onClick={() => void saveGroup()}>{activeGroup ? <Edit3 size={16} /> : <FolderPlus size={16} />}{loading ? "保存中..." : "保存"}</button></>}><div className="dialog-form"><label className="form-field"><span className="form-label form-label-required">分组名称</span><input className="ui-input" value={groupName} onChange={(event) => setGroupName(event.target.value)} placeholder="请输入分组名称" maxLength={30} autoFocus /></label><label className="form-field"><span className="form-label">上级分组</span><PlatformTreeSelect value={groupParentId} onChange={setGroupParentId} emptyLabel="无，作为一级分组" nodes={groups.filter((group) => !activeGroup || !groupDescendantIds(activeGroup.id).has(group.id)).map((group) => ({ id: group.id, label: group.name, parentId: group.parentId }))} /></label>{error ? <div className="field-error">{error}</div> : null}</div></Modal> : null}
     </section>
   );
 }

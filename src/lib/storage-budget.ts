@@ -2,7 +2,7 @@ import type { PoolClient, QueryResultRow } from "pg";
 import { readFile, statfs } from "node:fs/promises";
 import path from "node:path";
 import { query } from "@/lib/db";
-import { demoStore } from "@/lib/demo-store";
+import { demoStore, getDemoArchiveBytes } from "@/lib/demo-store";
 import { env, isDemoMode } from "@/lib/env";
 import { DEFAULT_USER_STORAGE_QUOTA_BYTES } from "@/lib/storage-quota";
 
@@ -113,16 +113,20 @@ async function runQuery<T extends QueryResultRow>(
 
 export async function getStorageUsageBytes(ownerId?: string, client?: PoolClient) {
   if (isDemoMode) {
-    return demoStore.projects
-      .filter((project) => !ownerId || project.ownerId === ownerId)
-      .reduce(
+    const projects = demoStore.projects.filter((project) => !ownerId || project.ownerId === ownerId);
+    return projects.reduce(
       (total, project) => total + project.fileSize + project.previewSize,
       0,
-    );
+    ) + getDemoArchiveBytes(new Set(projects.map((project) => project.id)));
   }
   const result = await runQuery<{ total: string }>(client,
-    `select coalesce(sum(file_size + preview_size), 0)::text as total
-       from projects where ($1::uuid is null or owner_id = $1)`,
+    `select (
+       coalesce((select sum(file_size + preview_size) from projects
+                  where ($1::uuid is null or owner_id = $1)), 0)
+       + coalesce((select sum(pu.archive_size) from project_updates pu
+                     join projects p on p.id = pu.project_id
+                    where ($1::uuid is null or p.owner_id = $1)), 0)
+     )::text as total`,
     [ownerId ?? null],
   );
   return Number(result.rows[0]?.total ?? 0);

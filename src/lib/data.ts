@@ -1,6 +1,6 @@
 import { query } from "@/lib/db";
 import { withBasePath } from "@/lib/app-path";
-import { demoStore, getDemoStats } from "@/lib/demo-store";
+import { demoStore, getDemoArchiveBytes, getDemoStats } from "@/lib/demo-store";
 import { isDemoMode } from "@/lib/env";
 import { decryptSharePassword } from "@/lib/share-password-crypto";
 import { userDepartmentFields } from "@/lib/user-departments";
@@ -10,6 +10,7 @@ import type {
   InvitationCode,
   LoginLog,
   PlatformStats,
+  ProjectUpdate,
   PrototypeGroup,
   PrototypeProject,
   UserProfile,
@@ -172,6 +173,37 @@ export async function listProjectsForDepartments(
   return result.rows.map((row) => mapProject(row, true));
 }
 
+export async function listProjectUpdates(projectId: string): Promise<ProjectUpdate[]> {
+  if (isDemoMode) {
+    return demoStore.projectUpdates
+      .filter((item) => item.projectId === projectId)
+      .slice()
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }
+  const result = await query(
+    `select id, project_id, source_name, source_kind, file_size,
+            actor_id, actor_name, kind, created_at,
+            (archive_path is not null) as has_archive, archive_name
+       from project_updates
+      where project_id = $1
+      order by created_at desc, id desc`,
+    [projectId],
+  );
+  return result.rows.map((row) => ({
+    id: String(row.id),
+    projectId: String(row.project_id),
+    sourceName: String(row.source_name),
+    sourceKind: String(row.source_kind) as ProjectUpdate["sourceKind"],
+    fileSize: Number(row.file_size),
+    actorId: row.actor_id ? String(row.actor_id) : null,
+    actorName: String(row.actor_name),
+    kind: String(row.kind) as ProjectUpdate["kind"],
+    createdAt: isoDate(row.created_at),
+    hasArchive: Boolean(row.has_archive),
+    archiveName: row.archive_name ? String(row.archive_name) : null,
+  }));
+}
+
 export async function getProjectById(projectId: string): Promise<PrototypeProject | null> {
   if (isDemoMode) {
     const project = demoStore.projects.find((item) => item.id === projectId);
@@ -218,18 +250,27 @@ function mapUser(row: Record<string, unknown>): UserProfile {
 
 export async function listUsers(): Promise<UserProfile[]> {
   if (isDemoMode) {
-    return demoStore.users.map((user) => ({
-      ...user,
-      storageUsedBytes: demoStore.projects
-        .filter((project) => project.ownerId === user.id)
-        .reduce((total, project) => total + project.fileSize + project.previewSize, 0),
-    }));
+    return demoStore.users.map((user) => {
+      const projects = demoStore.projects.filter((project) => project.ownerId === user.id);
+      return {
+        ...user,
+        storageUsedBytes: projects.reduce(
+          (total, project) => total + project.fileSize + project.previewSize,
+          0,
+        ) + getDemoArchiveBytes(new Set(projects.map((project) => project.id))),
+      };
+    });
   }
   const result = await query(
     `select u.id, u.account, u.name, u.role, u.status,
             u.must_change_password, u.temp_password_expires_at,
             u.storage_quota_bytes,
-            coalesce(sum(p.file_size + p.preview_size), 0) as storage_used_bytes,
+            (
+              coalesce((select sum(p.file_size + p.preview_size) from projects p where p.owner_id = u.id), 0)
+              + coalesce((select sum(pu.archive_size) from project_updates pu
+                            join projects p on p.id = pu.project_id
+                           where p.owner_id = u.id), 0)
+            ) as storage_used_bytes,
             u.created_at,
             coalesce((
               select json_agg(json_build_object('id', d.id, 'name', d.name) order by ud.is_primary desc, d.sort_order, d.name)
@@ -238,8 +279,6 @@ export async function listUsers(): Promise<UserProfile[]> {
                where ud.user_id = u.id
             ), '[]'::json) as departments
        from users u
-       left join projects p on p.owner_id = u.id
-      group by u.id
       order by u.created_at desc`,
   );
   return result.rows.map(mapUser);
@@ -285,7 +324,13 @@ export async function getPlatformStats(): Promise<PlatformStats> {
       (select count(*) from platform_events where event_type = 'update')::text as updates,
       (select count(*) from login_logs where success = true)::text as logins,
       (select count(*) from projects where deleted_at is null)::text as projects,
-      (select coalesce(sum(file_size + preview_size), 0) from projects where deleted_at is null)::text as storage_bytes
+      (
+        select coalesce(sum(file_size + preview_size), 0) from projects where deleted_at is null
+      ) + (
+        select coalesce(sum(pu.archive_size), 0) from project_updates pu
+          join projects p on p.id = pu.project_id
+         where p.deleted_at is null
+      ) as storage_bytes
   `);
   const row = result.rows[0];
   return {
@@ -316,7 +361,8 @@ export async function getScopedPlatformStats(
       updates: 0,
       logins: demoStore.loginLogs.filter((item) => item.success && accounts.has(item.account)).length,
       projects: projects.length,
-      storageBytes: projects.reduce((total, item) => total + item.fileSize + item.previewSize, 0),
+      storageBytes: projects.reduce((total, item) => total + item.fileSize + item.previewSize, 0)
+        + getDemoArchiveBytes(new Set(projects.map((item) => item.id))),
     };
   }
   if (departmentIds.size === 0) {
@@ -345,7 +391,12 @@ export async function getScopedPlatformStats(
        (select count(*) from platform_events where event_type = 'update' and user_id in (select id from scoped_users))::text as updates,
        (select count(*) from login_logs where success = true and user_id in (select id from scoped_users))::text as logins,
        (select count(*) from scoped_projects)::text as projects,
-       (select coalesce(sum(file_size + preview_size), 0) from scoped_projects)::text as storage_bytes`,
+       (
+         select coalesce(sum(file_size + preview_size), 0) from scoped_projects
+       ) + (
+         select coalesce(sum(pu.archive_size), 0) from project_updates pu
+          where pu.project_id in (select id from scoped_projects)
+       ) as storage_bytes`,
     [[...departmentIds]],
   );
   const row = result.rows[0];

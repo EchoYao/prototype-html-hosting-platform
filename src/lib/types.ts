@@ -80,6 +80,20 @@ export interface PrototypeProject {
   deletedAt?: string | null;
 }
 
+export interface ProjectUpdate {
+  id: string;
+  projectId: string;
+  sourceName: string;
+  sourceKind: "html" | "zip" | "rar" | "folder";
+  fileSize: number;
+  actorId: string | null;
+  actorName: string;
+  kind: "initial" | "update";
+  createdAt: string;
+  hasArchive: boolean;
+  archiveName?: string | null;
+}
+
 export interface InvitationCode {
   id: string;
   code: string;

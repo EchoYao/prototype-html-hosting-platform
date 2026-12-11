@@ -4,6 +4,7 @@ import type {
   InvitationCode,
   LoginLog,
   PlatformStats,
+  ProjectUpdate,
   PrototypeGroup,
   PrototypeProject,
   UserProfile,
@@ -17,11 +18,13 @@ interface DemoStore {
   categories: BusinessCategory[];
   groups: PrototypeGroup[];
   projects: PrototypeProject[];
+  projectUpdates: ProjectUpdate[];
   invitations: InvitationCode[];
   loginLogs: LoginLog[];
   passwords: Map<string, string>;
   htmlFiles: Map<string, string | Uint8Array>;
   previewFiles: Map<string, Uint8Array>;
+  updateFiles: Map<string, Uint8Array>;
   sharePasswords: Map<string, string>;
 }
 
@@ -235,12 +238,57 @@ function createStore(): DemoStore {
     },
   ];
 
+  const projectUpdates: ProjectUpdate[] = projects.flatMap((project, index) => {
+    const owner = users.find((item) => item.id === project.ownerId);
+    const initial: ProjectUpdate = {
+      id: `update-${project.id}-initial`,
+      projectId: project.id,
+      sourceName: `${project.name}-v1.${project.sourceKind === "folder" ? "zip" : project.sourceKind}`,
+      sourceKind: project.sourceKind,
+      fileSize: Math.round(project.fileSize * 0.82),
+      actorId: project.ownerId,
+      actorName: owner?.name ?? project.ownerName,
+      kind: "initial",
+      createdAt: project.createdAt,
+      hasArchive: true,
+      archiveName: `${project.name}-v1.${project.sourceKind === "folder" ? "zip" : project.sourceKind}`,
+    };
+    if (project.updatedAt === project.createdAt) return [initial];
+    return [
+      initial,
+      {
+        id: `update-${project.id}-${index}`,
+        projectId: project.id,
+        sourceName: project.sourceName,
+        sourceKind: project.sourceKind,
+        fileSize: project.fileSize,
+        actorId: project.ownerId,
+        actorName: owner?.name ?? project.ownerName,
+        kind: "update",
+        createdAt: project.updatedAt,
+        hasArchive: true,
+        archiveName: project.sourceName,
+      },
+    ];
+  });
+
+  const updateFiles = new Map<string, Uint8Array>();
+  for (const record of projectUpdates) {
+    updateFiles.set(
+      record.id,
+      new TextEncoder().encode(
+        `<!doctype html><html lang="zh-CN"><body><h1>${record.sourceName}</h1><p>演示更新记录文件</p></body></html>`,
+      ),
+    );
+  }
+
   return {
     departments,
     users,
     categories,
     groups,
     projects,
+    projectUpdates,
     invitations: [
       {
         id: "invite-1",
@@ -275,6 +323,7 @@ function createStore(): DemoStore {
     ]),
     htmlFiles: new Map(),
     previewFiles: new Map(),
+    updateFiles,
     sharePasswords: new Map([["project-1", "prototype_demo"]]),
   };
 }
@@ -301,12 +350,23 @@ export function resetDemoStore() {
   demoStore.categories = fresh.categories;
   demoStore.groups = fresh.groups;
   demoStore.projects = fresh.projects;
+  demoStore.projectUpdates = fresh.projectUpdates;
   demoStore.invitations = fresh.invitations;
   demoStore.loginLogs = fresh.loginLogs;
   demoStore.passwords = fresh.passwords;
   demoStore.sharePasswords = fresh.sharePasswords;
   demoStore.htmlFiles = fresh.htmlFiles;
   demoStore.previewFiles = fresh.previewFiles;
+  demoStore.updateFiles = fresh.updateFiles;
+}
+
+export function getDemoArchiveBytes(projectIds?: ReadonlySet<string>) {
+  let total = 0;
+  for (const record of demoStore.projectUpdates) {
+    if (projectIds && !projectIds.has(record.projectId)) continue;
+    total += demoStore.updateFiles.get(record.id)?.byteLength ?? 0;
+  }
+  return total;
 }
 
 export function getDemoStats(): PlatformStats {
@@ -321,7 +381,7 @@ export function getDemoStats(): PlatformStats {
     storageBytes: demoStore.projects.reduce(
       (total, project) => total + project.fileSize + project.previewSize,
       0,
-    ),
+    ) + getDemoArchiveBytes(),
   };
 }
 

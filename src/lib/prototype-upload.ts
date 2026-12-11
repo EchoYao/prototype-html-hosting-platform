@@ -19,6 +19,8 @@ export interface PrototypeUpload {
   suggestedName: string;
   sourceKind: "html" | "zip" | "rar" | "folder";
   sourceName: string;
+  /** 原始上传文件内容（文件夹上传没有单一文件）；用于更新记录下载。 */
+  sourceBytes?: Uint8Array;
 }
 
 let unrarWasmPromise: Promise<ArrayBuffer> | undefined;
@@ -100,6 +102,7 @@ async function fromZip(file: File): Promise<PrototypeUpload> {
     suggestedName: file.name.replace(/\.zip$/i, "").slice(0, 80),
     sourceKind: "zip",
     sourceName: safeSourceName(file.name, "prototype.zip"),
+    sourceBytes: sourceContent,
   };
 }
 
@@ -131,6 +134,7 @@ async function fromRar(file: File): Promise<PrototypeUpload> {
       suggestedName: file.name.replace(/\.rar$/i, "").slice(0, 80),
       sourceKind: "rar",
       sourceName: safeSourceName(file.name, "prototype.rar"),
+      sourceBytes: sourceContent,
     };
   } catch (error) {
     if (error instanceof Error && /^(暂不支持|项目|RAR (?:解压后|文件解压失败)|(?:index|preview)\.html)/.test(error.message)) {
@@ -154,6 +158,7 @@ export async function readPrototypeUpload(form: FormData): Promise<PrototypeUplo
       suggestedName: primary.name.replace(/\.html?$/i, "").slice(0, 80),
       sourceKind: "html",
       sourceName: safeSourceName(primary.name, "prototype.html"),
+      sourceBytes: content,
     };
   }
 

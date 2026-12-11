@@ -6,10 +6,11 @@ import { captureDemoProjectPreview, captureProjectPreview } from "@/lib/capture-
 import { query, withTransaction } from "@/lib/db";
 import { demoStore } from "@/lib/demo-store";
 import { isDemoMode } from "@/lib/env";
-import { removeStoredPrototype, writePrototypeBundle } from "@/lib/file-storage";
+import { removeStoredFile, removeStoredPrototype, writePrototypeBundle, writeUpdateSnapshot } from "@/lib/file-storage";
 import { readPrototypeUpload } from "@/lib/prototype-upload";
 import { rejectInvalidOrigin } from "@/lib/security";
 import { assertUploadWithinBudget } from "@/lib/storage-budget";
+import { buildUpdateSnapshot } from "@/lib/update-snapshot";
 import type { PrototypeProject } from "@/lib/types";
 
 export const maxDuration = 60;
@@ -40,6 +41,7 @@ export async function POST(request: Request) {
     : null;
 
   let htmlPath: string | null = null;
+  let archivePath: string | null = null;
   try {
     const upload = await readPrototypeUpload(form);
 
@@ -53,19 +55,23 @@ export async function POST(request: Request) {
     }
 
     const id = crypto.randomUUID();
+    const updateId = crypto.randomUUID();
     const now = new Date().toISOString();
     const publicCode = nanoid(8);
     const shareCode = nanoid(8);
     const name = displayName(form.get("name"), upload.suggestedName);
+    const snapshot = await buildUpdateSnapshot(upload);
     if (isDemoMode) {
-      await assertUploadWithinBudget(user.id, upload.totalSize);
+      await assertUploadWithinBudget(user.id, upload.totalSize + snapshot.content.byteLength);
       const root = path.posix.join("demo", user.id, `${id}-${nanoid(8)}`);
       htmlPath = path.posix.join(root, upload.entryPath);
       upload.assets.forEach((asset) => demoStore.htmlFiles.set(path.posix.join(root, asset.path), asset.content));
+      demoStore.updateFiles.set(updateId, snapshot.content);
     } else {
       await withTransaction(async (client) => {
-        await assertUploadWithinBudget(user.id, upload.totalSize, 0, client);
+        await assertUploadWithinBudget(user.id, upload.totalSize + snapshot.content.byteLength, 0, client);
         htmlPath = await writePrototypeBundle(user.id, id, upload.assets, upload.entryPath);
+        archivePath = await writeUpdateSnapshot(user.id, id, updateId, snapshot.content, snapshot.extension);
         await client.query(
           `insert into projects
             (id, public_code, share_code, name, owner_id, department_id, group_id,
@@ -88,6 +94,25 @@ export async function POST(request: Request) {
         await client.query(
           "insert into platform_events (event_type, project_id, user_id) values ('upload', $1, $2)",
           [id, user.id],
+        );
+        await client.query(
+          `insert into project_updates
+            (id, project_id, source_name, source_kind, file_size, actor_id, actor_name, kind,
+             archive_path, archive_name, archive_content_type, archive_size)
+           values ($1, $2, $3, $4, $5, $6, $7, 'initial', $8, $9, $10, $11)`,
+          [
+            updateId,
+            id,
+            upload.sourceName,
+            upload.sourceKind,
+            upload.totalSize,
+            user.id,
+            user.name,
+            archivePath,
+            snapshot.name,
+            snapshot.contentType,
+            snapshot.content.byteLength,
+          ],
         );
       });
     }
@@ -124,6 +149,19 @@ export async function POST(request: Request) {
 
     if (isDemoMode) {
       demoStore.projects.unshift(project);
+      demoStore.projectUpdates.unshift({
+        id: crypto.randomUUID(),
+        projectId: id,
+        sourceName: upload.sourceName,
+        sourceKind: upload.sourceKind,
+        fileSize: upload.totalSize,
+        actorId: user.id,
+        actorName: user.name,
+        kind: "initial",
+        createdAt: now,
+        hasArchive: true,
+        archiveName: snapshot.name,
+      });
       after(() => captureDemoProjectPreview(id, publicCode, user.account, htmlPath!));
     } else {
       after(() => captureProjectPreview(id, htmlPath!, user.id));
@@ -131,6 +169,7 @@ export async function POST(request: Request) {
     return NextResponse.json({ project });
   } catch (error) {
     if (!isDemoMode && htmlPath) await removeStoredPrototype(htmlPath).catch(() => undefined);
+    if (!isDemoMode && archivePath) await removeStoredFile(archivePath).catch(() => undefined);
     return NextResponse.json(
       { message: error instanceof Error ? error.message : "原型创建失败" },
       { status: 400 },
