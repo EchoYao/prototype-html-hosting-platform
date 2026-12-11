@@ -113,6 +113,18 @@ function findPlaywrightChromium() {
   return null;
 }
 
+/**
+ * Chrome 128+ always starts the crashpad handler. If the Node process runs
+ * with a missing/unwritable HOME (common for www/PM2 services), crashpad gets
+ * no database path and Chrome exits. Give the child its own writable HOME.
+ */
+function chromiumEnvironment() {
+  return {
+    ...process.env,
+    HOME: process.env.CHROMIUM_HOME?.trim() || os.tmpdir(),
+  };
+}
+
 function resolveChromiumExecutable() {
   const candidates = [
     env.chromiumExecutablePath,
@@ -148,6 +160,7 @@ async function performCapture(projectId: string, htmlPath: string, ownerId: stri
     previewServer = served.server;
     browser = await puppeteer.launch({
       executablePath,
+      env: chromiumEnvironment(),
       args: ["--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage"],
       defaultViewport: { width: 1440, height: 900, deviceScaleFactor: 1 },
       headless: true,
@@ -232,6 +245,7 @@ async function performDemoCapture(
   try {
     browser = await puppeteer.launch({
       executablePath,
+      env: chromiumEnvironment(),
       args: ["--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage"],
       defaultViewport: { width: 1440, height: 900, deviceScaleFactor: 1 },
       headless: true,
