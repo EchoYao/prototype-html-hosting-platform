@@ -96,7 +96,6 @@
 | **Restic** | 本机保存最近 7 个 PostgreSQL 每日备份；失败自动重试，并支持定期隔离恢复验证 |
 | **阿里云云备份** | 在云厂商侧对服务器文件做异地备份，其中可包含原型文件、预览图和本机备份仓库 |
 | **Vitest + Playwright** | 单元测试、接口验证和端到端流程检查 |
-| **beUI Pro 设计令牌** | 界面风格与 `harbor/` 示例站一致；令牌层从 Harbor 编译后的 beUI CSS 提取为本地样式，不是 npm 依赖，详见[设计说明](./docs/beUI设计系统.md) |
 
 ```mermaid
 flowchart LR
